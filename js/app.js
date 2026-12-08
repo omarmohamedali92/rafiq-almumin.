@@ -1,0 +1,492 @@
+import { Store } from './store.js';
+import { createPrayerEngine, COUNTDOWN_PRAYERS } from './prayer.js';
+import { dateKeyInTz, msUntilMidnightInTz, formatTimeInTz, addDaysToKey } from './time.js';
+import { dueAlarmOccurrence, snoozeTime, ALARM_TONES } from './alarms.js';
+import { TonePlayer } from './tones.js';
+import { el, toast, openSheet } from './ui.js';
+import { renderToday } from './views/today.js';
+import {
+  renderPrayer, renderMonth, renderQibla, renderCitySettings, renderPrayerSettings,
+  renderAlertsSettings,
+} from './views/prayer.js';
+import { renderAlarms } from './views/alarms.js';
+import {
+  renderAdhkarHome, renderAdhkarCategory, renderFavorites, renderTasbih,
+} from './views/adhkar.js';
+import { renderQuranHome, renderQuranReader } from './views/quran.js';
+import {
+  renderMore, renderCalendar, renderAppearance, renderInstall, renderData, renderSources,
+} from './views/more.js';
+
+window.__zadBooted = true;
+const store = new Store();
+const engine = createPrayerEngine(window.adhan);
+
+const TABS = [
+  { id: 'today', name: 'اليوم', icon: '🏠', route: '#/today' },
+  { id: 'prayer', name: 'الصلاة', icon: '🕌', route: '#/prayer' },
+  { id: 'adhkar', name: 'الأذكار', icon: '📿', route: '#/adhkar' },
+  { id: 'quran', name: 'القرآن', icon: '📖', route: '#/quran' },
+  { id: 'more', name: 'المزيد', icon: '⋯', route: '#/more' },
+];
+
+const viewRoot = document.getElementById('view');
+const tabBar = document.getElementById('tab-bar');
+const scrollPositions = new Map();
+let cleanups = [];
+let currentRoute = '';
+
+const adhanAudio = new Audio('assets/adhan.mp3');
+adhanAudio.preload = 'none';
+let swRegistration = null;
+let alarmSoundCapTimer = null;
+
+// ---- Global stop-all-audio hub ----
+// Every sound source (adhan, alarm tones/previews, Quran
+// recitation) registers a stop function here while it plays. The floating
+// button is visible exactly while at least one source is active, and
+// pressing it stops everything immediately without closing the app.
+// Stopping a ringing alarm's sound this way leaves its sheet (stop/snooze)
+// and dedupe state untouched, so it cannot re-ring or lose its snooze.
+const activeAudioSources = new Map(); // id -> { label, stop }
+const stopAudioBtn = document.getElementById('stop-audio-btn');
+
+function refreshStopAudioButton() {
+  if (!stopAudioBtn) return;
+  const labels = [...activeAudioSources.values()].map((s) => s.label);
+  stopAudioBtn.hidden = labels.length === 0;
+  if (labels.length) {
+    stopAudioBtn.textContent = `⏹ إيقاف الصوت`;
+    stopAudioBtn.setAttribute('aria-label',
+      `إيقاف كل الصوت الجاري الآن: ${labels.join('، ')}`);
+  }
+}
+
+function registerAudioSource(id, label, stop) {
+  activeAudioSources.set(id, { label, stop });
+  refreshStopAudioButton();
+  return () => unregisterAudioSource(id);
+}
+function unregisterAudioSource(id) {
+  if (activeAudioSources.delete(id)) refreshStopAudioButton();
+}
+
+function stopAllAudio() {
+  const sources = [...activeAudioSources.values()];
+  activeAudioSources.clear();
+  refreshStopAudioButton();
+  for (const { stop } of sources) {
+    try { stop(); } catch { /* already stopped */ }
+  }
+  stopAllAlarmSound();
+  document.querySelectorAll('audio').forEach((node) => {
+    try { node.pause(); } catch { /* ignore */ }
+  });
+  try { navigator.vibrate?.(0); } catch { /* unsupported */ }
+}
+stopAudioBtn?.addEventListener('click', stopAllAudio);
+
+const tonePlayer = new TonePlayer({
+  onStateChange: (playing) => {
+    if (playing) registerAudioSource('tone', 'نغمة المنبه', () => tonePlayer.stop());
+    else unregisterAudioSource('tone');
+  },
+});
+for (const eventName of ['play', 'playing']) {
+  adhanAudio.addEventListener(eventName, () =>
+    registerAudioSource('adhan', 'الأذان', () => ctx.stopAdhan()));
+}
+for (const eventName of ['pause', 'ended', 'error']) {
+  adhanAudio.addEventListener(eventName, () => unregisterAudioSource('adhan'));
+}
+
+function stopAllAlarmSound() {
+  tonePlayer.stop();
+  adhanAudio.pause();
+  adhanAudio.currentTime = 0;
+  adhanAudio.loop = false;
+  clearTimeout(alarmSoundCapTimer);
+  unregisterAudioSource('tone');
+  unregisterAudioSource('adhan');
+}
+
+const ctx = {
+  store,
+  engine,
+  go(route) {
+    if (location.hash === route) render();
+    else location.hash = route;
+  },
+  rerender: () => render(true),
+  onCleanup(fn) { cleanups.push(fn); },
+  applyTheme,
+  registerAudioSource,
+  unregisterAudioSource,
+  stopAllAudio,
+  playAdhan(manual = false) {
+    adhanAudio.volume = Math.min(1, store.state.settings.alarmVolume || 1);
+    adhanAudio.currentTime = 0;
+    adhanAudio.play().then(
+      () => { if (manual) toast('يُشغَّل صوت الأذان للتجربة'); },
+      () => toast('تعذّر تشغيل الصوت. تفاعل مع الصفحة أولًا ثم أعد المحاولة.'),
+    );
+  },
+  stopAdhan() {
+    adhanAudio.pause();
+    adhanAudio.currentTime = 0;
+    adhanAudio.loop = false;
+  },
+  previewTone(toneId) {
+    stopAllAlarmSound();
+    if (toneId === 'adhan') { ctx.playAdhan(true); return; }
+    if (!tonePlayer.play(toneId, { volume: store.state.settings.alarmVolume })) {
+      toast('تعذّر تشغيل النغمة على هذا الجهاز');
+    }
+  },
+  stopTone() { stopAllAlarmSound(); },
+  testPrayerAlert() { firePrayerAlert({ name: 'تجربة تنبيه', at: new Date() }, 0, true); },
+};
+
+function applyTheme() {
+  const theme = store.state.settings.theme;
+  const dark =
+    theme === 'dark' ||
+    (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.documentElement.style.setProperty('--font-scale', store.state.settings.fontScale);
+  const btn = document.getElementById('theme-btn');
+  btn.textContent = dark ? '☀️' : '🌙';
+  btn.setAttribute('aria-label', dark ? 'التبديل إلى الوضع الفاتح' : 'التبديل إلى الوضع الداكن');
+}
+
+document.getElementById('theme-btn').addEventListener('click', () => {
+  const order = ['system', 'light', 'dark'];
+  const current = store.state.settings.theme;
+  const next = order[(order.indexOf(current) + 1) % order.length];
+  store.update((s) => { s.settings.theme = next; });
+  applyTheme();
+  toast(next === 'system' ? 'المظهر: حسب النظام' : next === 'light' ? 'المظهر: فاتح' : 'المظهر: داكن');
+});
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
+
+function tabForRoute(route) {
+  if (route.startsWith('#/prayer') || route.startsWith('#/qibla') ||
+      route.startsWith('#/month') || route.startsWith('#/settings/city') ||
+      route.startsWith('#/settings/prayer') || route.startsWith('#/settings/alerts') ||
+      route.startsWith('#/alarms')) return 'prayer';
+  if (route.startsWith('#/adhkar') || route.startsWith('#/tasbih') ||
+      route.startsWith('#/favorites')) return 'adhkar';
+  if (route.startsWith('#/quran')) return 'quran';
+  if (route.startsWith('#/more') || route.startsWith('#/calendar') ||
+      route.startsWith('#/settings/appearance') || route.startsWith('#/install') ||
+      route.startsWith('#/data') || route.startsWith('#/sources')) return 'more';
+  return 'today';
+}
+
+function drawTabs(activeId) {
+  tabBar.replaceChildren(el('div', { class: 'tabs' }, TABS.map((tab) =>
+    el('button', {
+      class: 'tab-btn', type: 'button',
+      'aria-current': tab.id === activeId ? 'page' : null,
+      'aria-label': tab.name,
+      onclick: () => ctx.go(tab.route),
+    }, [
+      el('span', { class: 't-icon', 'aria-hidden': 'true', text: tab.icon }),
+      el('span', { text: tab.name }),
+    ]),
+  )));
+}
+
+function parseRoute() {
+  const hash = location.hash || '#/today';
+  const parts = hash.replace(/^#\//, '').split('/').filter(Boolean);
+  return { hash, parts };
+}
+
+async function render(keepScroll = false) {
+  const { hash, parts } = parseRoute();
+  if (currentRoute && !keepScroll) {
+    scrollPositions.set(currentRoute, window.scrollY);
+  }
+  for (const fn of cleanups) { try { fn(); } catch { /* ignore */ } }
+  cleanups = [];
+  currentRoute = hash;
+  drawTabs(tabForRoute(hash));
+  updateHeader();
+  viewRoot.replaceChildren();
+
+  const [head, sub, a, b] = parts;
+  try {
+    if (!head || head === 'today') await renderToday(ctx, viewRoot);
+    else if (head === 'prayer') renderPrayer(ctx, viewRoot);
+    else if (head === 'month') renderMonth(ctx, viewRoot);
+    else if (head === 'qibla') renderQibla(ctx, viewRoot);
+    else if (head === 'adhkar' && !sub) renderAdhkarHome(ctx, viewRoot);
+    else if (head === 'adhkar' && sub) renderAdhkarCategory(ctx, viewRoot, sub, a || null);
+    else if (head === 'favorites') renderFavorites(ctx, viewRoot);
+    else if (head === 'tasbih') renderTasbih(ctx, viewRoot);
+    else if (head === 'quran' && !sub) await renderQuranHome(ctx, viewRoot);
+    else if (head === 'quran' && sub === 'read') {
+      await renderQuranReader(ctx, viewRoot, Number(a) || 1, Number(b) || 1);
+    } else if (head === 'more') renderMore(ctx, viewRoot);
+    else if (head === 'calendar') renderCalendar(ctx, viewRoot);
+    else if (head === 'install') renderInstall(ctx, viewRoot);
+    else if (head === 'data') renderData(ctx, viewRoot);
+    else if (head === 'sources') renderSources(ctx, viewRoot);
+    else if (head === 'settings' && sub === 'city') renderCitySettings(ctx, viewRoot);
+    else if (head === 'settings' && sub === 'prayer') renderPrayerSettings(ctx, viewRoot);
+    else if (head === 'settings' && sub === 'alerts') renderAlertsSettings(ctx, viewRoot);
+    else if (head === 'alarms') renderAlarms(ctx, viewRoot);
+    else if (head === 'settings' && sub === 'appearance') renderAppearance(ctx, viewRoot);
+    else await renderToday(ctx, viewRoot);
+  } catch (err) {
+    console.error(err);
+    viewRoot.replaceChildren(el('div', { class: 'error-box' }, [
+      el('p', { text: 'حدث خطأ أثناء عرض الصفحة.' }),
+      el('button', { class: 'btn', type: 'button', text: 'إعادة المحاولة', onclick: () => render(true) }),
+    ]));
+  }
+
+  if (!keepScroll) {
+    const saved = scrollPositions.get(hash);
+    window.scrollTo(0, saved ?? 0);
+  }
+}
+
+function updateHeader() {
+  const settings = store.state.settings;
+  document.getElementById('header-sub').textContent =
+    `${settings.city.name} • ${formatTimeInTz(settings.city.tz, new Date())}`;
+}
+
+// Offline badge
+function drawOnline() {
+  document.getElementById('offline-badge').hidden = navigator.onLine;
+}
+window.addEventListener('online', drawOnline);
+window.addEventListener('offline', drawOnline);
+
+// Daily rollover at city midnight + refresh on resume.
+let midnightTimer = null;
+function scheduleMidnight() {
+  clearTimeout(midnightTimer);
+  midnightTimer = setTimeout(() => {
+    render(true);
+    scheduleMidnight();
+  }, msUntilMidnightInTz(store.state.settings.city.tz));
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    render(true);
+    scheduleMidnight();
+    checkPrayerAlert();
+    checkOrdinaryAlarms();
+  }
+});
+
+// ---- Prayer alerts + ordinary alarms ----
+// Both fire while the app is open or running in the background, with a
+// system notification when permission was granted. A closed app / locked
+// phone is NOT guaranteed in the web version (needs Web Push with a
+// server, or a native wrapper) — the UI and README say so explicitly.
+let alerted;
+try {
+  alerted = new Set(JSON.parse(localStorage.getItem('zad-al-yawm:alerted') || '[]'));
+} catch {
+  alerted = new Set();
+}
+function rememberAlerted(key) {
+  alerted.add(key);
+  try {
+    localStorage.setItem('zad-al-yawm:alerted', JSON.stringify([...alerted].slice(-60)));
+  } catch { /* storage blocked */ }
+}
+
+async function showSystemNotification(title, body, tag, vibrate) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const options = {
+    body,
+    tag,
+    icon: 'icons/icon-192.png',
+    badge: 'icons/icon-192.png',
+    ...(vibrate ? { vibrate: [200, 100, 200] } : {}),
+  };
+  try {
+    const registration = swRegistration || await navigator.serviceWorker?.getRegistration?.();
+    if (registration?.showNotification) {
+      await registration.showNotification(title, options);
+      return;
+    }
+  } catch { /* fall through to the Notification constructor */ }
+  try { new Notification(title, options); } catch { /* unsupported here */ }
+}
+
+function vibrateDevice(enabled = true) {
+  if (!enabled) return;
+  try { navigator.vibrate?.([200, 100, 200, 100, 400]); } catch { /* unsupported */ }
+}
+
+function firePrayerAlert(prayer, minutesBefore, isTest = false) {
+  const settings = store.state.settings;
+  const alerts = settings.alerts;
+  const title = isTest
+    ? '🔔 تجربة تنبيه الصلاة'
+    : minutesBefore > 0
+      ? `تبقّى ${Math.max(1, Math.ceil((prayer.at - Date.now()) / 60000))} دقائق على ${prayer.name}`
+      : `حان وقت ${prayer.name}`;
+  const body = `${prayer.name} — ${formatTimeInTz(settings.city.tz, prayer.at)} في ${settings.city.name}`;
+  showSystemNotification(title, body, `prayer-${prayer.id || 'test'}`, alerts.vibrate);
+  vibrateDevice(alerts.vibrate);
+  const { close } = openSheet(title, [
+    el('p', { class: 'center', text: body }),
+    el('div', { class: 'btn-row mt' }, [
+      el('button', {
+        class: 'btn', type: 'button', text: 'إيقاف الصوت وإغلاق',
+        onclick: () => { stopAllAudio(); close(); },
+      }),
+    ]),
+  ]);
+  if (alerts.sound) ctx.playAdhan();
+  if (!isTest) render(true);
+}
+
+function checkPrayerAlert() {
+  const settings = store.state.settings;
+  const alerts = settings.alerts;
+  if (!alerts?.enabled) return;
+  const now = new Date();
+  const todayKey = dateKeyInTz(settings.city.tz, now);
+  // Tomorrow too: a "minutes before Fajr" alert can fall before midnight.
+  for (const dateKey of [addDaysToKey(todayKey, -1), todayKey, addDaysToKey(todayKey, 1)]) {
+    const times = engine.timesForDate(settings, dateKey);
+    for (const { id, name } of COUNTDOWN_PRAYERS) {
+      if (!alerts.prayers[id]) continue;
+      const at = times[id];
+      const trigger = at.getTime() - alerts.minutesBefore * 60000;
+      const key = `${dateKey}:${id}:${alerts.minutesBefore}:${settings.city.lat},${settings.city.lon}:${settings.method}`;
+      const windowMs = Math.max(5 * 60 * 1000, alerts.minutesBefore * 60000);
+      if (now.getTime() >= trigger && now.getTime() - trigger < windowMs &&
+          !alerted.has(key)) {
+        rememberAlerted(key);
+        firePrayerAlert({ id, name, at }, alerts.minutesBefore);
+        return;
+      }
+    }
+  }
+}
+
+let ringingAlarmId = null;
+
+function fireOrdinaryAlarm(alarm, due) {
+  ringingAlarmId = alarm.id;
+  const toneName = ALARM_TONES.find((t) => t.id === alarm.tone)?.name || '';
+  const title = `⏰ ${alarm.label || 'منبه'}`;
+  const body = `${alarm.time}${alarm.label ? ` — ${alarm.label}` : ''}`;
+  showSystemNotification(title, body, `alarm-${alarm.id}`, true);
+  vibrateDevice(true);
+
+  // Ring the chosen tone repeatedly until stop/snooze (capped at 5 minutes
+  // so a forgotten alarm does not sound forever).
+  stopAllAlarmSound();
+  if (alarm.tone === 'adhan') {
+    adhanAudio.loop = true;
+    adhanAudio.volume = Math.min(1, store.state.settings.alarmVolume || 1);
+    adhanAudio.currentTime = 0;
+    adhanAudio.play().catch(() => toast('تعذّر تشغيل صوت الأذان'));
+  } else {
+    tonePlayer.play(alarm.tone, { loop: true, volume: store.state.settings.alarmVolume });
+  }
+  alarmSoundCapTimer = setTimeout(stopAllAlarmSound, 5 * 60 * 1000);
+
+  let finished = false;
+  const finish = (snoozeMinutes) => {
+    if (finished) return;
+    finished = true;
+    stopAllAlarmSound();
+    ringingAlarmId = null;
+    store.update((s) => {
+      const target = s.alarms.find((a) => a.id === alarm.id);
+      if (!target) return;
+      target.lastFiredKey = due.key;
+      if (snoozeMinutes) {
+        target.snoozeUntil = snoozeTime(new Date(), snoozeMinutes);
+        target.enabled = true;
+      } else {
+        target.snoozeUntil = null;
+        if (target.repeat === 'once') target.enabled = false;
+      }
+    });
+    close();
+    render(true);
+  };
+
+  const { close } = openSheet(title, [
+    el('p', { class: 'center', style: 'font-size:1.6rem;font-weight:800;margin:0', text: alarm.time }),
+    el('p', {
+      class: 'center muted',
+      text: `${alarm.label ? `${alarm.label} • ` : ''}النغمة: ${toneName}${due.snoozed ? ' • بعد الغفوة' : ''}`,
+    }),
+    el('div', { class: 'btn-row mt' }, [
+      el('button', {
+        class: 'btn', type: 'button', text: 'إيقاف المنبه',
+        onclick: () => finish(0),
+      }),
+      el('button', {
+        class: 'btn btn-secondary', type: 'button', text: '⏹ إيقاف الصوت فقط',
+        onclick: () => stopAllAudio(),
+      }),
+    ]),
+    el('div', { class: 'btn-row mt' }, [
+      el('button', {
+        class: 'btn btn-secondary', type: 'button', text: 'غفوة 5 دقائق',
+        onclick: () => finish(5),
+      }),
+      el('button', {
+        class: 'btn btn-secondary', type: 'button', text: 'غفوة 10 دقائق',
+        onclick: () => finish(10),
+      }),
+    ]),
+  ], { onClose: () => finish(0) });
+}
+
+function checkOrdinaryAlarms() {
+  if (ringingAlarmId) return;
+  const now = new Date();
+  for (const alarm of store.state.alarms) {
+    const due = dueAlarmOccurrence(alarm, now);
+    if (due) {
+      // Persist the dedupe key immediately so a reload cannot re-ring it;
+      // stop/snooze then decide the alarm's next state.
+      store.update((s) => {
+        const target = s.alarms.find((a) => a.id === alarm.id);
+        if (target) target.lastFiredKey = due.key;
+      });
+      fireOrdinaryAlarm(alarm, due);
+      return;
+    }
+  }
+}
+
+setInterval(() => { checkPrayerAlert(); checkOrdinaryAlarms(); }, 15000);
+setInterval(updateHeader, 30000);
+
+// Service worker: silent updates only. A new version activates in the
+// background (skipWaiting in sw.js) and is used from the next open; the
+// app never shows an update banner and never force-reloads the session.
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', async () => {
+    try {
+      const registration = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });
+      swRegistration = registration;
+      registration.update?.().catch(() => {});
+    } catch (err) {
+      console.warn('Service worker registration failed', err);
+    }
+  });
+}
+applyTheme();
+drawOnline();
+scheduleMidnight();
+window.addEventListener('hashchange', () => render());
+render();
+setTimeout(() => { checkPrayerAlert(); checkOrdinaryAlarms(); }, 1000);

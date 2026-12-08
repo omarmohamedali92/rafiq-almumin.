@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>رفيق المؤمن</title>
+<meta name="description" content="رفيق المؤمن: مواقيت الصلاة والقبلة والأذكار والقرآن الكريم، يعمل دون حساب ودون اتصال بعد التنزيل.">
+<meta name="theme-color" content="#0d4f42" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1512" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="رفيق المؤمن">
+<link rel="stylesheet" href="css/app.css">
+<script>
+  // Apply saved theme before first paint to avoid a flash.
+  try {
+    var s = JSON.parse(localStorage.getItem('zad-al-yawm:state') || '{}');
+    var t = (s.settings && s.settings.theme) || 'system';
+    var dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    if (s.settings && s.settings.fontScale) {
+      document.documentElement.style.setProperty('--font-scale', s.settings.fontScale);
+    }
+  } catch (e) { document.documentElement.dataset.theme = 'light'; }
+</script>
+</head>
+<body>
+<div id="app">
+  <header id="app-header">
+    <div class="brand">
+      <img src="icons/icon-192.png" alt="" width="34" height="34" class="brand-icon">
+      <div>
+        <p class="brand-name">رفيق المؤمن</p>
+        <p class="brand-sub" id="header-sub">جارٍ التحميل…</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <span id="offline-badge" class="badge" hidden>دون اتصال</span>
+      <button id="theme-btn" class="icon-btn" type="button" aria-label="تبديل المظهر"></button>
+    </div>
+  </header>
+
+  <button id="stop-audio-btn" type="button" hidden
+    aria-label="إيقاف كل الصوت الجاري الآن">⏹ إيقاف الصوت</button>
+
+  <main id="view" tabindex="-1" aria-live="off"></main>
+
+  <nav id="tab-bar" aria-label="التنقل الرئيسي"></nav>
+</div>
+
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<div id="sheet-root"></div>
+
+<script src="vendor/adhan.umd.min.js"></script>
+<script>
+  // ES modules are blocked under file://, so explain the fix instead of
+  // leaving the app stuck on the loading screen.
+  (function () {
+    function showRunInstructions(title) {
+      var view = document.getElementById('view');
+      var sub = document.getElementById('header-sub');
+      if (sub) sub.textContent = 'يلزم تشغيل خادم محلي';
+      if (!view) return;
+      view.innerHTML =
+        '<section class="card" role="alert">' +
+        '<h1>' + title + '</h1>' +
+        '<p>لا تفتح ملف <bdi>index.html</bdi> مباشرة من القرص؛ المتصفح يمنع تشغيل وحدات JavaScript بهذه الطريقة.</p>' +
+        '<p>على ويندوز: انقر نقرًا مزدوجًا على ملف <bdi>start-zad-al-yawm.bat</bdi> داخل مجلد <bdi>zad-al-yawm</bdi>، وسيفتح التطبيق في المتصفح تلقائيًا.</p>' +
+        '<p>أو افتح PowerShell داخل المجلد نفسه وشغّل:</p>' +
+        '<p dir="ltr" style="text-align:left"><code>npm start</code></p>' +
+        '<p>ثم افتح في المتصفح:</p>' +
+        '<p dir="ltr" style="text-align:left"><code>http://localhost:8080</code></p>' +
+        '<p>إذا لم يكن Node.js مثبتًا، جرّب: <bdi><code>py -m http.server 8080</code></bdi></p>' +
+        '</section>';
+    }
+    if (location.protocol === 'file:') {
+      showRunInstructions('شغّل «رفيق المؤمن» عبر خادم محلي');
+    } else {
+      setTimeout(function () {
+        var view = document.getElementById('view');
+        if (!window.__zadBooted && view && !view.children.length) {
+          showRunInstructions('تعذّر بدء التطبيق');
+        }
+      }, 8000);
+    }
+  })();
+</script>
+<script type="module" src="js/app.js"></script>
+<noscript><p style="padding:2rem;text-align:center">يحتاج «رفيق المؤمن» إلى تفعيل JavaScript ليعمل.</p></noscript>
+</body>
+</html>

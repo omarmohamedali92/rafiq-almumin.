@@ -1,0 +1,11 @@
+{
+  "description": "رفيق المؤمن — تطبيق ويب تقدمي عربي للصلاة والأذكار والقرآن",
+  "name": "zad-al-yawm",
+  "private": true,
+  "scripts": {
+    "start": "node tools/serve.mjs",
+    "test": "node --test tests/core.test.mjs"
+  },
+  "type": "module",
+  "version": "1.3.0"
+}
