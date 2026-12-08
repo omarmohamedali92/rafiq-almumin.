@@ -257,6 +257,7 @@ export function defaultState() {
       inAppAlert: true, // legacy mirror of alerts.enabled
       alerts: defaultAlerts(true),
       alarmVolume: 1, // 0.2 .. 1.5, ordinary-alarm + preview loudness
+      alarmBackgroundMode: false, // opt-in near-silent keep-alive (see background-audio.js)
     },
     adhkar: {
       counts: {},
@@ -432,6 +433,7 @@ export function sanitize(state) {
     if (cityValue.method && !METHODS.includes(cityValue.method)) delete cityValue.method;
   }
   s.settings.alarmVolume = clampNumber(s.settings.alarmVolume, 0.2, 1.5, 1);
+  s.settings.alarmBackgroundMode = s.settings.alarmBackgroundMode === true;
   sanitizeAlerts(s.settings);
   sanitizeAlarms(s);
   if (!Array.isArray(s.adhkar.favorites)) s.adhkar.favorites = [];

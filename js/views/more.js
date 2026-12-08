@@ -2,7 +2,7 @@ import { el, toast, confirmSheet } from '../ui.js';
 import { dateKeyInTz, hijriParts, formatGregorianAr, parseDateKey } from '../time.js';
 import { field, switchInput } from './prayer.js';
 
-export const APP_VERSION = '1.3.5';
+export const APP_VERSION = '1.3.8';
 
 export function renderMore(ctx, root) {
   const { store, go } = ctx;
@@ -114,7 +114,7 @@ export function renderCalendar(ctx, root) {
       el('h2', { class: 'section-title', style: 'margin-top:0', text: 'طريقة التحويل' }),
       el('p', {
         class: 'small muted',
-        text: 'يستخدم التطبيق تقويم أم القرى الحسابي المدمج في المتصفح (islamic-umalqura). قد يختلف عن إعلان رؤية الهلال في بلدك بيوم؛ عدّل الفرق يدويًا عند الحاجة.',
+        text: 'يستخدم التطبيق تقويم أم القرى الحسابي المدمج في المتصفح. قد يختلف عن إعلان رؤية الهلال في بلدك بيوم؛ عدّل الفرق يدويًا عند الحاجة.',
       }),
       field('فرق الأيام (-2 إلى +2)', offsetInput),
     ]),

@@ -31,7 +31,7 @@ export function renderPrayer(ctx, root) {
 
   root.append(
     el('h1', { class: 'view-title', text: 'الصلاة' }),
-    el('p', { class: 'view-sub', text: `${settings.city.name} • ${tz}` }),
+    el('p', { class: 'view-sub', text: settings.city.name }),
     el('section', { class: 'hero', 'aria-label': 'الصلاة القادمة' }, [
       el('p', { class: 'hero-label', text: 'الصلاة القادمة' }),
       el('p', { class: 'hero-prayer', text: next.name }),

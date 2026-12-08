@@ -2,7 +2,7 @@ import { el, toast, confirmSheet } from '../ui.js';
 import {
   ALARM_TONES, WEEKDAYS, alarmRepeatLabel, defaultAlarm, nextAlarmOccurrence,
 } from '../alarms.js';
-import { switchInput, field } from './prayer.js';
+import { switchInput, field, notificationPermissionLabel } from './prayer.js';
 
 function formatNext(alarm) {
   const next = nextAlarmOccurrence(alarm, new Date());
@@ -108,6 +108,7 @@ export function renderAlarms(ctx, root) {
             // Saving is a user gesture: unlock/preload the tone audio now
             // so the alarm can actually ring when its time comes.
             ctx.primeAlarmAudio(toneSelect.value);
+            ctx.syncBackgroundKeepAlive({ fromGesture: true });
             toast('تم حفظ المنبه ✓');
             ctx.rerender();
           },
@@ -146,7 +147,7 @@ export function renderAlarms(ctx, root) {
     el('section', { class: 'card' }, [
       el('p', {
         class: 'small muted', style: 'margin:0',
-        text: 'يرن المنبه أثناء فتح التطبيق، وقد يرن في الخلفية مع إشعار نظام إن منحت الإذن. نسخة الويب لا تضمن الرنين بعد إغلاق التطبيق تمامًا أو قفل الهاتف؛ ذلك يحتاج Web Push بخادم أو تطبيقًا أصليًا. تأكد من رفع صوت الجهاز وإيقاف وضع الصامت، وجرّب «معاينة النغمة» مرة بعد حفظ المنبه.',
+        text: 'يرن المنبه أثناء فتح التطبيق. في الخلفية قد يجمّد الآيفون مؤقّتات التطبيق فلا يرن إلا عند رجوعك إليه؛ «وضع عمل المنبه في الخلفية» بالأسفل يقلّل ذلك لكنه لا يضمنه. نسخة الويب لا تضمن الرنين بعد إغلاق التطبيق تمامًا أو قفل الهاتف؛ ذلك يحتاج Web Push بخادم أو تطبيقًا أصليًا. تأكد من رفع صوت الجهاز وإيقاف وضع الصامت، وجرّب «معاينة النغمة» مرة بعد حفظ المنبه.',
       }),
     ]),
     el('section', { class: 'card' }, [
@@ -155,6 +156,56 @@ export function renderAlarms(ctx, root) {
         volumeRange,
         el('p', { class: 'hint', text: 'يؤثر في نغمات المنبهات ومعاينتها. على آيفون قد يتحكم صوت الجهاز نفسه فعليًا، فارفع صوت الهاتف وتأكد أن وضع الصامت غير مفعّل.' }),
       ]),
+    ]),
+    el('section', { class: 'card' }, [
+      el('div', { class: 'switch-row', style: 'margin:0' }, [
+        el('span', { class: 'grow' }, [
+          el('span', { style: 'font-weight:800', text: 'وضع عمل المنبه في الخلفية' }),
+          el('br'),
+          el('span', {
+            class: 'small muted',
+            text: 'استهلاك خفيف: يُبقي جلسة صوت شبه صامتة تعمل فقط عندما يكون المنبه القادم خلال ساعتين، فيقلّ احتمال تجميد الآيفون للتطبيق وهو في الخلفية. افتح التطبيق مرة داخل الساعتين قبل المنبه حتى يبدأ الوضع. قد يوقف صوت التطبيقات الأخرى أو يقطعه. يعمل والتطبيق في الخلفية، لا بعد إغلاقه تمامًا.',
+          }),
+        ]),
+        switchInput(store.state.settings.alarmBackgroundMode === true, (checked) => {
+          store.update((s) => { s.settings.alarmBackgroundMode = checked; });
+          ctx.syncBackgroundKeepAlive({ fromGesture: true });
+          toast(checked
+            ? 'تم تفعيل وضع عمل المنبه في الخلفية'
+            : 'تم إيقاف وضع عمل المنبه في الخلفية');
+          ctx.rerender();
+        }, 'وضع عمل المنبه في الخلفية'),
+      ]),
+    ]),
+    el('section', { class: 'card' }, [
+      el('p', { style: 'margin:0;font-weight:800', text: 'إشعارات المنبه' }),
+      el('p', {
+        class: 'small muted',
+        text: `إذن إشعارات النظام: ${notificationPermissionLabel()}. عند منح الإذن يظهر إشعار نظام بصوته عند رنين المنبه حتى لو كنت داخل تطبيق آخر.`,
+      }),
+      ('Notification' in window && Notification.permission === 'default')
+        ? el('button', {
+            class: 'btn btn-secondary btn-block', type: 'button',
+            text: '🔔 تفعيل إشعارات المنبه',
+            onclick: async () => {
+              try {
+                const result = await Notification.requestPermission();
+                toast(result === 'granted'
+                  ? 'تم منح إذن الإشعارات ✓'
+                  : 'لم يُمنح إذن الإشعارات');
+              } catch {
+                toast('تعذّر طلب إذن الإشعارات');
+              }
+              ctx.rerender();
+            },
+          })
+        : null,
+      ('Notification' in window && Notification.permission === 'denied')
+        ? el('p', {
+            class: 'small muted', style: 'margin:0',
+            text: 'الإذن مرفوض حاليًا؛ فعّله من إعدادات الموبايل ثم الإشعارات ثم «رفيق المؤمن» حتى يظهر إشعار المنبه.',
+          })
+        : null,
     ]),
     formWrap,
     alarms.length
@@ -190,7 +241,10 @@ export function renderAlarms(ctx, root) {
               const target = s.alarms.find((a) => a.id === alarm.id);
               if (target) { target.enabled = checked; if (!checked) target.snoozeUntil = null; }
             });
-            if (checked) ctx.primeAlarmAudio(alarm.tone);
+            if (checked) {
+              ctx.primeAlarmAudio(alarm.tone);
+              ctx.syncBackgroundKeepAlive({ fromGesture: true });
+            }
             toast(checked ? 'تم تفعيل المنبه' : 'تم إلغاء المنبه');
             ctx.rerender();
           }, `تفعيل منبه ${alarm.time}`),

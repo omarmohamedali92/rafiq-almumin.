@@ -3,6 +3,8 @@ import { createPrayerEngine, COUNTDOWN_PRAYERS } from './prayer.js';
 import { dateKeyInTz, msUntilMidnightInTz, formatTimeInTz, addDaysToKey } from './time.js';
 import { dueAlarmOccurrence, nextAlarmOccurrence, snoozeTime, ALARM_TONES } from './alarms.js';
 import { TonePlayer } from './tones.js';
+import { stopCounterSound } from './counter-sound.js';
+import { BackgroundKeepAlive, shouldRunBackgroundKeepAlive } from './background-audio.js';
 import { el, toast, openSheet } from './ui.js';
 import { renderToday } from './views/today.js';
 import {
@@ -49,7 +51,7 @@ let swRegistration = null;
 let alarmSoundCapTimer = null;
 
 // ---- Global stop-all-audio hub ----
-// Every sound source (adhan, alarm tones/previews, Quran
+// Every long sound source (adhan, alarm tones/previews, Quran
 // recitation) registers a stop function here while it plays. The floating
 // button is visible exactly while at least one source is active, and
 // pressing it stops everything immediately without closing the app.
@@ -69,16 +71,49 @@ function refreshStopAudioButton() {
   }
 }
 
+// Opt-in background keep-alive (see background-audio.js): a near-silent
+// loop that keeps an audio session alive while an ordinary alarm is
+// pending, so iOS is less likely to freeze timers in the background.
+// It is NOT an active audio source (no stop button for silence alone);
+// it pauses whenever real audio plays and resumes afterwards. Pressing
+// «إيقاف الصوت» stops it and suppresses restart until the next tap.
+let keepAliveSuppressed = false;
+const backgroundKeepAlive = new BackgroundKeepAlive({
+  onExternalStop: () => { keepAliveSuppressed = true; },
+});
+
+function syncBackgroundKeepAlive({ fromGesture = false } = {}) {
+  if (fromGesture) keepAliveSuppressed = false;
+  const should = !keepAliveSuppressed &&
+    shouldRunBackgroundKeepAlive(store.state.settings, store.state.alarms);
+  if (!should) {
+    if (backgroundKeepAlive.desired) backgroundKeepAlive.stop();
+    return false;
+  }
+  backgroundKeepAlive.desired = true;
+  if (ringingAlarmId || activeAudioSources.size) {
+    backgroundKeepAlive.suspend();
+    return false;
+  }
+  return backgroundKeepAlive.resume();
+}
+
 function registerAudioSource(id, label, stop) {
   activeAudioSources.set(id, { label, stop });
+  backgroundKeepAlive.suspend();
   refreshStopAudioButton();
   return () => unregisterAudioSource(id);
 }
 function unregisterAudioSource(id) {
-  if (activeAudioSources.delete(id)) refreshStopAudioButton();
+  if (activeAudioSources.delete(id)) {
+    refreshStopAudioButton();
+    if (!activeAudioSources.size) syncBackgroundKeepAlive();
+  }
 }
 
 function stopAllAudio() {
+  keepAliveSuppressed = true;
+  backgroundKeepAlive.stop();
   const sources = [...activeAudioSources.values()];
   activeAudioSources.clear();
   refreshStopAudioButton();
@@ -86,6 +121,7 @@ function stopAllAudio() {
     try { stop(); } catch { /* already stopped */ }
   }
   stopAllAlarmSound();
+  stopCounterSound();
   document.querySelectorAll('audio').forEach((node) => {
     try { node.pause(); } catch { /* ignore */ }
   });
@@ -140,6 +176,7 @@ function primeAlarmAudio(toneId) {
 }
 
 function unlockAudioFromGesture() {
+  syncBackgroundKeepAlive({ fromGesture: true });
   if (activeAudioSources.size) return; // never disturb playing audio
   const next = nextEnabledAlarm();
   if (next) primeAlarmAudio(next.alarm.tone);
@@ -198,6 +235,7 @@ const ctx = {
     );
   },
   primeAlarmAudio,
+  syncBackgroundKeepAlive,
   stopAdhan() {
     adhanAudio.pause();
     adhanAudio.currentTime = 0;
@@ -342,17 +380,25 @@ function scheduleMidnight() {
     scheduleMidnight();
   }, msUntilMidnightInTz(store.state.settings.city.tz));
 }
+// Immediate catch-up: returning to the app (tab switch back, bfcache
+// restore, window focus) checks due alarms at once instead of waiting
+// for the 15s interval. Dedupe keys keep this from ever re-ringing.
+function catchUpAlarmChecks() {
+  checkPrayerAlert();
+  checkOrdinaryAlarms();
+  scheduleNextAlarmCheck();
+}
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     render(true);
     scheduleMidnight();
-    checkPrayerAlert();
-    checkOrdinaryAlarms();
-    scheduleNextAlarmCheck();
+    catchUpAlarmChecks();
     // A resumed (not reopened) PWA should still pick up new releases.
     swRegistration?.update?.().catch(() => {});
   }
 });
+window.addEventListener('pageshow', catchUpAlarmChecks);
+window.addEventListener('focus', catchUpAlarmChecks);
 
 // ---- Prayer alerts + ordinary alarms ----
 // Both fire while the app is open or running in the background, with a
@@ -377,6 +423,8 @@ async function showSystemNotification(title, body, tag, vibrate) {
   const options = {
     body,
     tag,
+    renotify: true,
+    silent: false,
     icon: 'icons/icon-192.png',
     badge: 'icons/icon-192.png',
     ...(vibrate ? { vibrate: [200, 100, 200] } : {}),
@@ -449,6 +497,7 @@ let ringingAlarmId = null;
 
 function fireOrdinaryAlarm(alarm, due) {
   ringingAlarmId = alarm.id;
+  backgroundKeepAlive.suspend();
   const toneName = ALARM_TONES.find((t) => t.id === alarm.tone)?.name || '';
   const title = `⏰ ${alarm.label || 'منبه'}`;
   const body = `${alarm.time}${alarm.label ? ` — ${alarm.label}` : ''}`;
@@ -498,6 +547,7 @@ function fireOrdinaryAlarm(alarm, due) {
     });
     close();
     render(true);
+    syncBackgroundKeepAlive();
   };
 
   const { close } = openSheet(title, [
@@ -553,7 +603,14 @@ function checkOrdinaryAlarms() {
   }
 }
 
-setInterval(() => { checkPrayerAlert(); checkOrdinaryAlarms(); }, 15000);
+// Existing 15s check also re-evaluates the keep-alive window (starts it
+// when the next alarm enters the 2-hour window, stops it afterwards).
+// No extra timers or wake locks: battery stays light.
+setInterval(() => {
+  checkPrayerAlert();
+  checkOrdinaryAlarms();
+  syncBackgroundKeepAlive();
+}, 15000);
 
 // A dedicated timer for the next ordinary alarm so it rings on time while
 // the app is open (the 15s interval alone can ring up to 15s late, and
@@ -570,8 +627,12 @@ function scheduleNextAlarmCheck() {
     scheduleNextAlarmCheck();
   }, Math.max(250, Math.min(delay, 5 * 60 * 1000)));
 }
-store.subscribe(scheduleNextAlarmCheck);
+store.subscribe(() => {
+  scheduleNextAlarmCheck();
+  syncBackgroundKeepAlive();
+});
 scheduleNextAlarmCheck();
+syncBackgroundKeepAlive();
 setInterval(updateHeader, 30000);
 
 // Service worker: silent updates only. A new version activates in the

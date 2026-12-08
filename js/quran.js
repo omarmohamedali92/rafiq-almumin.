@@ -12,7 +12,7 @@ import { normalizeArabic } from './adhkar.js';
 // adapter: 'alquran-cloud' | 'fawazahmed0'
 export const QURAN_SOURCE = {
   edition: 'quran-uthmani',
-  label: 'الرسم العثماني (AlQuran Cloud / Tanzil)',
+  label: 'الرسم العثماني',
   url: 'https://api.alquran.cloud/v1/quran/quran-uthmani',
   adapter: 'alquran-cloud',
   approxBytes: 2109200, // measured 2026-12-08

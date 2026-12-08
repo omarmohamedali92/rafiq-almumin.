@@ -4,6 +4,7 @@ import {
   increment, decrement, resetCategory, searchAdhkar, allItems,
 } from '../adhkar.js';
 import { dateKeyInTz } from '../time.js';
+import { playCounterSound } from '../counter-sound.js';
 import { field } from './prayer.js';
 
 const CATEGORY_ICONS = {
@@ -196,8 +197,14 @@ function dhikrCard(ctx, category, item, todayKey, onChange) {
       `عدّاد الذكر: ${count} من ${item.repeat}. اضغط للزيادة`);
   }
   counterBtn.addEventListener('click', () => {
+    const before = itemCount(store.state, category.id, item.id, todayKey);
     let next;
     store.update((s) => { next = increment(s, category.id, item, dateKeyInTz(store.state.settings.city.tz)); });
+    if (next > before) {
+      playCounterSound(next >= item.repeat ? 'complete' : 'tap', {
+        count: next, volume: store.state.settings.alarmVolume,
+      });
+    }
     vibrate(next >= item.repeat ? [30, 60, 30] : 12);
     drawCount();
     onChange();
@@ -213,7 +220,12 @@ function dhikrCard(ctx, category, item, todayKey, onChange) {
         class: 'btn btn-secondary btn-small', type: 'button', text: '↩ تراجع',
         'aria-label': 'التراجع عن آخر ضغطة',
         onclick: () => {
-          store.update((s) => decrement(s, category.id, item, dateKeyInTz(store.state.settings.city.tz)));
+          const before = itemCount(store.state, category.id, item.id, todayKey);
+          let next;
+          store.update((s) => { next = decrement(s, category.id, item, dateKeyInTz(store.state.settings.city.tz)); });
+          if (next < before) {
+            playCounterSound('undo', { volume: store.state.settings.alarmVolume });
+          }
           drawCount();
           onChange();
         },
@@ -259,11 +271,18 @@ export function renderTasbih(ctx, root) {
     totalEl.textContent = `المجموع الكلي المحفوظ: ${t.total}`;
   }
   counterBtn.addEventListener('click', () => {
+    let next;
+    let target;
     store.update((s) => {
       s.tasbih.count++;
       s.tasbih.total++;
+      next = s.tasbih.count;
+      target = s.tasbih.target;
       if (s.tasbih.count >= s.tasbih.target) vibrate([40, 70, 40]);
       else vibrate(12);
+    });
+    playCounterSound(next === target ? 'complete' : 'tap', {
+      count: next, volume: store.state.settings.alarmVolume,
     });
     draw();
   });
@@ -297,9 +316,17 @@ export function renderTasbih(ctx, root) {
         el('button', {
           class: 'btn btn-secondary btn-small', type: 'button', text: '↩ تراجع',
           onclick: () => {
+            let undone = false;
             store.update((s) => {
-              if (s.tasbih.count > 0) { s.tasbih.count--; s.tasbih.total = Math.max(0, s.tasbih.total - 1); }
+              if (s.tasbih.count > 0) {
+                s.tasbih.count--;
+                s.tasbih.total = Math.max(0, s.tasbih.total - 1);
+                undone = true;
+              }
             });
+            if (undone) {
+              playCounterSound('undo', { volume: store.state.settings.alarmVolume });
+            }
             draw();
           },
         }),

@@ -4,7 +4,11 @@
   --radius: 18px;
   --radius-s: 12px;
   --tab-bar-h: 64px;
-  --header-h: 60px;
+  /* Actual sticky app-header height: safe-area + 10px top/bottom padding
+     + 1px border + the taller of the 44px icon button and the two brand
+     lines (1.15rem + 0.82rem at line-height 1.55; rem follows the user's
+     interface font scale). Sticky reader chrome pins below this. */
+  --header-h: calc(env(safe-area-inset-top, 0px) + 21px + max(44px, 3.0535rem));
   --font-ui: -apple-system, "SF Arabic", "Segoe UI", "Noto Sans Arabic", Tahoma, Arial, sans-serif;
   --font-quran: "Amiri Quran", "Scheherazade New", "Traditional Arabic", "Noto Naskh Arabic", serif;
   --font-adhkar: "Geeza Pro", "Segoe UI", "Noto Naskh Arabic", "Traditional Arabic", Tahoma, sans-serif;
@@ -260,21 +264,41 @@ html[dir="ltr"] .switch input:checked + .track::after { transform: translateX(22
      keeps the continuous mushaf-like ayah flow readable. */
   text-align: start; word-spacing: normal; letter-spacing: 0;
 }
-.quran-text .ayah { cursor: pointer; border-radius: 6px; padding: 0 2px; }
+.quran-text .ayah {
+  cursor: pointer; border-radius: 6px; padding: 0 2px;
+  /* Keep a scrolled-to ayah clear of the app header + sticky surah block. */
+  scroll-margin-top: calc(var(--header-h) + 8.5rem + 24px);
+}
 .quran-text .ayah.selected { background: var(--accent-soft); }
 .quran-text .ayah-num {
   font-size: 0.72em; color: var(--accent); font-weight: 700; white-space: nowrap;
 }
+/* Surah name + prev/next buttons stay pinned under the app header while
+   reading, so navigation is reachable at any scroll position (they used
+   to scroll away and clip under the header). Opaque page background so
+   ayahs never show through; compact so reading space stays generous. */
+.surah-sticky {
+  position: sticky; top: var(--header-h); z-index: 25;
+  background: var(--bg);
+  padding: 8px 0 10px; margin: 0 0 6px;
+  box-shadow: 0 14px 18px -18px rgba(13, 79, 66, 0.45);
+}
 .surah-head {
-  text-align: center; font-family: var(--font-quran); font-size: 1.5rem; font-weight: 700;
-  padding: 12px; margin: 18px 0 8px; border: 1px solid var(--border);
+  text-align: center; padding: 6px 12px 7px; margin: 0 0 8px;
+  border: 1px solid var(--border);
   border-radius: var(--radius-s); background: var(--surface-2);
 }
+.surah-name {
+  font-family: var(--font-quran); font-size: 1.35rem; font-weight: 700;
+  line-height: 1.35;
+}
+.surah-meta { font-size: 0.82rem; line-height: 1.35; color: var(--muted); }
 .basmala {
   text-align: center; font-family: var(--font-quran);
   font-size: 1em; line-height: 1.9; margin: 0 0 0.3em;
+  scroll-margin-top: calc(var(--header-h) + 8.5rem + 24px);
 }
-.surah-nav { display: flex; gap: 10px; margin: 10px 0 14px; }
+.surah-nav { display: flex; gap: 10px; margin: 0; }
 .surah-nav-btn {
   flex: 1 1 0; min-height: 48px; padding-inline: 10px; white-space: nowrap;
 }

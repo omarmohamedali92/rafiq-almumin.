@@ -330,24 +330,33 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
   root.replaceChildren();
 
   root.append(
-    el('div', { class: 'surah-head', text: surah.name }),
-    el('p', { class: 'center small muted', text: `${surah.ayahs} آية • ${surah.revelation === 'Meccan' ? 'مكية' : 'مدنية'}` }),
-    // Both surah-navigation buttons stay visible at the top, so moving to
-    // the next/previous surah (especially after a short one) never needs
-    // opening «الأدوات» first. Disabled at the first/last surah.
-    el('nav', { class: 'surah-nav', 'aria-label': 'التنقل بين السور' }, [
-      el('button', {
-        class: 'btn btn-secondary surah-nav-btn', type: 'button', text: 'السورة السابقة',
-        disabled: surahNumber <= 1,
-        'aria-label': surahNumber > 1 ? `السورة السابقة: ${meta.surahs[surahNumber - 2].name}` : 'السورة السابقة',
-        onclick: () => go(`#/quran/read/${surahNumber - 1}/1`),
-      }),
-      el('button', {
-        class: 'btn btn-secondary surah-nav-btn', type: 'button', text: 'السورة التالية',
-        disabled: surahNumber >= 114,
-        'aria-label': surahNumber < 114 ? `السورة التالية: ${meta.surahs[surahNumber].name}` : 'السورة التالية',
-        onclick: () => go(`#/quran/read/${surahNumber + 1}/1`),
-      }),
+    // Surah name and both navigation buttons are pinned under the app
+    // header while scrolling, so moving to the next/previous surah
+    // (especially after a short one) never needs opening «الأدوات» first
+    // and stays reachable deep into a long surah. Disabled at the
+    // first/last surah.
+    el('div', { class: 'surah-sticky' }, [
+      el('div', { class: 'surah-head' }, [
+        el('div', { class: 'surah-name', text: surah.name }),
+        el('div', {
+          class: 'surah-meta',
+          text: `${surah.ayahs} آية • ${surah.revelation === 'Meccan' ? 'مكية' : 'مدنية'}`,
+        }),
+      ]),
+      el('nav', { class: 'surah-nav', 'aria-label': 'التنقل بين السور' }, [
+        el('button', {
+          class: 'btn btn-secondary surah-nav-btn', type: 'button', text: 'السورة السابقة',
+          disabled: surahNumber <= 1,
+          'aria-label': surahNumber > 1 ? `السورة السابقة: ${meta.surahs[surahNumber - 2].name}` : 'السورة السابقة',
+          onclick: () => go(`#/quran/read/${surahNumber - 1}/1`),
+        }),
+        el('button', {
+          class: 'btn btn-secondary surah-nav-btn', type: 'button', text: 'السورة التالية',
+          disabled: surahNumber >= 114,
+          'aria-label': surahNumber < 114 ? `السورة التالية: ${meta.surahs[surahNumber].name}` : 'السورة التالية',
+          onclick: () => go(`#/quran/read/${surahNumber + 1}/1`),
+        }),
+      ]),
     ]),
   );
 

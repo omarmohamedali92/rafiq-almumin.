@@ -15,6 +15,10 @@ import {
   increment, decrement, categoryProgress, normalizeArabic, searchAdhkar,
 } from '../js/adhkar.js';
 import { TONE_FILES, TonePlayer } from '../js/tones.js';
+import { CounterSound } from '../js/counter-sound.js';
+import {
+  BackgroundKeepAlive, shouldRunBackgroundKeepAlive, KEEPALIVE_WINDOW_MS,
+} from '../js/background-audio.js';
 import {
   citySourceDescription, compassHeadingFromEvent, geolocationErrorMessage,
   headingDifference, qiblaMarkerPosition, resolveCurrentPlace, smoothHeading,
@@ -559,7 +563,7 @@ test('alarm tone list is 15 file tones plus adhan; version visible', async () =>
     readFile(new URL('../package.json', import.meta.url), 'utf8'),
   ]);
   const version = JSON.parse(pkg).version;
-  assert.equal(version, '1.3.5');
+  assert.equal(version, '1.3.8');
   assert.ok(more.includes(`APP_VERSION = '${version}'`));
   assert.ok(more.includes('الإصدار ${APP_VERSION}'));
 });
@@ -801,7 +805,7 @@ test('basmala split applies to cached text and search without re-download', () =
   assert.deepEqual([alm[0].surah, alm[0].ayah, alm[0].text], [2, 1, 'الٓمٓ']);
 });
 
-test('reader: basmala heading, top prev/next surah, natural spacing', async () => {
+test('reader: basmala heading, sticky surah name + prev/next, natural spacing', async () => {
   const [view, css, sw] = await Promise.all([
     readFile(new URL('../js/views/quran.js', import.meta.url), 'utf8'),
     readFile(new URL('../css/app.css', import.meta.url), 'utf8'),
@@ -830,7 +834,24 @@ test('reader: basmala heading, top prev/next surah, natural spacing', async () =
   assert.ok(!quranText.includes('justify'));
   assert.ok(css.includes('.surah-nav-btn'));
   assert.ok(css.includes('min-height: 48px'));
-  assert.ok(sw.includes("zad-al-yawm-v19"));
+  // Name + meta + both buttons live in one sticky block pinned below the
+  // app header (safe-area aware), opaque so ayahs don't show through,
+  // below the header (z 30) and above the bottom reader bar (z 20).
+  const stickyAt = view.indexOf("class: 'surah-sticky'");
+  assert.ok(stickyAt > 0 && stickyAt < navAt);
+  const stickyBlock = view.slice(stickyAt, view.indexOf("class: 'quran-text card'"));
+  assert.ok(stickyBlock.includes("class: 'surah-name', text: surah.name"));
+  assert.ok(stickyBlock.includes("class: 'surah-meta'"));
+  assert.ok(stickyBlock.includes("class: 'surah-nav'"));
+  const stickyCss = css.slice(css.indexOf('.surah-sticky {'), css.indexOf('.surah-head {'));
+  assert.ok(stickyCss.includes('position: sticky'));
+  assert.ok(stickyCss.includes('top: var(--header-h)'));
+  assert.ok(stickyCss.includes('z-index: 25'));
+  assert.ok(stickyCss.includes('background: var(--bg)'));
+  assert.ok(css.includes('--header-h: calc(env(safe-area-inset-top, 0px)'));
+  // Scrolled-to ayahs/basmala clear the header + sticky block.
+  assert.ok(css.includes('scroll-margin-top: calc(var(--header-h)'));
+  assert.ok(sw.includes("zad-al-yawm-v22"));
 });
 
 test('qibla marker and needle geometry wraps across 0/360', () => {
@@ -891,5 +912,196 @@ test('qibla page: dark emerald dial, gold needle, guidance pill (v1.3.5)', async
   assert.ok(dialCss.includes('height: 38%'));
   assert.ok(dialCss.includes('transform-origin: 50% 100%'));
   assert.ok(css.includes('.btn-gold'));
-  assert.ok(sw.includes('zad-al-yawm-v19'));
+  assert.ok(sw.includes('zad-al-yawm-v22'));
+});
+
+test('adhkar references are Arabic only, citations preserved (v1.3.7)', async () => {
+  const data = JSON.parse(await readFile(new URL('../data/adhkar.json', import.meta.url), 'utf8'));
+  const items = data.categories.flatMap((c) => c.items);
+  assert.equal(items.length, 86);
+  for (const item of items) {
+    assert.ok(!/[A-Za-z]/.test(item.reference), `${item.id}: ${item.reference}`);
+  }
+  assert.ok(!/[A-Za-z]/.test(data.source), 'adhkar home source line is Arabic');
+  const byId = new Map(items.map((i) => [i.id, i.reference]));
+  assert.equal(byId.get('duas-8'),
+    'رواه ابن ماجه في السنن رقم 3803 والحاكم في المستدرك (1/499)');
+  assert.equal(byId.get('after-prayer-3'), 'رواه البخاري رقم 844 ومسلم رقم 593');
+  assert.equal(byId.get('duas-1'),
+    'سورة البقرة: 201، ورواه البخاري: 6389 ومسلم: 2690');
+  assert.ok(byId.get('after-prayer-9').includes('صحّحه ابن حبان'));
+  assert.ok(byId.get('after-prayer-9').includes('بلوغ المرام'));
+  assert.ok(byId.get('duas-daily-35').includes('صحّحه الألباني في الإرواء، 1/115'));
+  assert.equal(byId.get('after-prayer-5'), 'أذكار موثقة المصدر');
+  // Full dataset attribution stays in the credits, not under each dhikr.
+  const more = await readFile(new URL('../js/views/more.js', import.meta.url), 'utf8');
+  assert.ok(more.includes('fitrahive/dua-dhikr (MIT)'));
+});
+
+test('counter sound: soft tap, completion chime, undo, stop, no stacking', async () => {
+  const made = { oscillators: [], gains: [], resumes: 0 };
+  class FakeCounterContext {
+    constructor() { this.state = 'suspended'; this.currentTime = 10; this.destination = {}; }
+    async resume() { made.resumes += 1; this.state = 'running'; }
+    createOscillator() {
+      const osc = {
+        type: '', frequency: { value: 0 }, onended: null,
+        connect: (n) => n, start() {}, stop() {},
+      };
+      made.oscillators.push(osc);
+      return osc;
+    }
+    createGain() {
+      const gain = {
+        gain: {
+          peaks: [],
+          setValueAtTime() {},
+          exponentialRampToValueAtTime(v) { this.peaks.push(v); },
+          cancelScheduledValues() {},
+        },
+        connect: (n) => n,
+      };
+      made.gains.push(gain);
+      return gain;
+    }
+  }
+  const sound = new CounterSound({ AudioContextCtor: FakeCounterContext });
+  assert.equal(sound.play('tap', { count: 1, volume: 1 }), true);
+  assert.equal(made.resumes, 1, 'tap gesture resumes the context');
+  assert.equal(sound.active.size, 2, 'fundamental + quiet harmonic');
+  const firstFreq = made.oscillators[0].frequency.value;
+  // Rapid second tap replaces the first instead of stacking, pitch rises.
+  sound.play('tap', { count: 2, volume: 1 });
+  assert.equal(sound.active.size, 2, 'rapid taps do not stack');
+  assert.ok(made.oscillators[2].frequency.value > firstFreq, 'gentle pitch rise');
+  // Completion is a distinct three-note chime (6 oscillators with harmonics).
+  const beforeComplete = made.oscillators.length;
+  sound.play('complete', { count: 3, volume: 1 });
+  assert.equal(made.oscillators.length - beforeComplete, 6);
+  assert.equal(sound.active.size, 6);
+  // Undo is lower and softer; volume above 1 clamps to the modest peak.
+  sound.play('undo', { volume: 1.5 });
+  assert.ok(made.oscillators.at(-2).frequency.value < firstFreq);
+  assert.ok(Math.max(...made.gains.at(-2).gain.peaks) <= 0.061);
+  // Global stop silences everything immediately.
+  sound.stop();
+  assert.equal(sound.active.size, 0);
+  // Wiring: counter/tasbih play it, app stop-all silences it, precached.
+  const [view, app, sw] = await Promise.all([
+    readFile(new URL('../js/views/adhkar.js', import.meta.url), 'utf8'),
+    readFile(new URL('../js/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../sw.js', import.meta.url), 'utf8'),
+  ]);
+  assert.ok(view.includes("playCounterSound(next >= item.repeat ? 'complete' : 'tap'"));
+  assert.ok(view.includes("playCounterSound(next === target ? 'complete' : 'tap'"));
+  assert.ok(view.includes("playCounterSound('undo'"));
+  assert.ok(app.includes('stopCounterSound();'));
+  assert.ok(sw.includes("'./js/counter-sound.js'"));
+  assert.ok(sw.includes('zad-al-yawm-v22'));
+});
+
+test('background alarm mode: opt-in, 2h window, keep-alive lifecycle (v1.3.8)', async () => {
+  // Default off, persisted/sanitized as a strict boolean.
+  assert.equal(defaultState().settings.alarmBackgroundMode, false);
+  const on = defaultState();
+  on.settings.alarmBackgroundMode = true;
+  assert.equal(migrate(on).settings.alarmBackgroundMode, true);
+  const junk = defaultState();
+  junk.settings.alarmBackgroundMode = 'yes';
+  assert.equal(migrate(junk).settings.alarmBackgroundMode, false);
+
+  // Window logic: only when opted in AND next alarm within 2 hours.
+  const now = new Date(2026, 0, 5, 6, 0).getTime(); // 06:00 local
+  const soon = { ...defaultAlarm(), time: '07:30', enabled: true };
+  const tomorrow = { ...defaultAlarm(), time: '05:00', enabled: true };
+  const disabled = { ...soon, enabled: false };
+  const snoozed = { ...defaultAlarm(), time: '23:00', enabled: true, snoozeUntil: now + 10 * 60000 };
+  assert.equal(KEEPALIVE_WINDOW_MS, 2 * 60 * 60 * 1000);
+  assert.equal(shouldRunBackgroundKeepAlive({ alarmBackgroundMode: true }, [soon], now), true);
+  assert.equal(shouldRunBackgroundKeepAlive({ alarmBackgroundMode: true }, [tomorrow], now), false);
+  assert.equal(shouldRunBackgroundKeepAlive({ alarmBackgroundMode: true }, [disabled], now), false);
+  assert.equal(shouldRunBackgroundKeepAlive({ alarmBackgroundMode: true }, [snoozed], now), true);
+  assert.equal(shouldRunBackgroundKeepAlive({ alarmBackgroundMode: false }, [soon], now), false);
+  assert.equal(shouldRunBackgroundKeepAlive({ alarmBackgroundMode: true }, [], now), false);
+
+  // Keep-alive element: single loop, idempotent start, suspend/resume, stop.
+  const { FakeAudio, instances } = fakeAudioClass();
+  const session = {
+    metadata: null, playbackState: 'none', handlers: {},
+    setActionHandler(name, fn) { this.handlers[name] = fn; },
+  };
+  class FakeMetadata { constructor(init) { Object.assign(this, init); } }
+  let externalStops = 0;
+  const keepAlive = new BackgroundKeepAlive({
+    AudioCtor: FakeAudio, mediaSession: session, MediaMetadataCtor: FakeMetadata,
+    onExternalStop: () => { externalStops += 1; },
+  });
+  assert.equal(keepAlive.start(), true);
+  await Promise.resolve();
+  assert.equal(instances.length, 1, 'one persistent element');
+  assert.equal(instances[0].loop, true);
+  assert.equal(instances[0].muted, false, 'never muted');
+  assert.ok(instances[0].volume <= 0.01, 'near-silent element volume');
+  assert.equal(keepAlive.playing, true);
+  assert.equal(session.playbackState, 'playing');
+  assert.equal(session.metadata.title, 'رفيق المؤمن');
+  keepAlive.start(); keepAlive.start();
+  assert.equal(instances.length, 1, 'rapid starts never stack loops');
+  assert.equal(instances[0].playCalls, 1, 'already playing: no re-play');
+  keepAlive.suspend();
+  assert.equal(instances[0].paused, true);
+  assert.equal(keepAlive.desired, true, 'suspend keeps desire for resume');
+  keepAlive.resume();
+  await Promise.resolve();
+  assert.equal(keepAlive.playing, true, 'resumes after real audio');
+  session.handlers.pause(); // lock-screen pause must stop, not fight user
+  assert.equal(keepAlive.desired, false);
+  assert.equal(externalStops, 1);
+  keepAlive.start();
+  await Promise.resolve();
+  keepAlive.stop();
+  assert.equal(keepAlive.desired, false);
+  assert.equal(instances[0].paused, true);
+  assert.equal(session.playbackState, 'none');
+
+  // Rejected play() (autoplay policy) leaves desired=true for next gesture.
+  const blocked = fakeAudioClass(['reject', 'ok']);
+  const retry = new BackgroundKeepAlive({ AudioCtor: blocked.FakeAudio, mediaSession: null });
+  retry.start();
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(retry.playing, false);
+  assert.equal(retry.desired, true);
+  retry.start();
+  await Promise.resolve();
+  assert.equal(retry.playing, true);
+
+  // Wiring: toggle + honest wording + notification prompt on alarms page,
+  // catch-up listeners, global stop, precache (audio best-effort, not core).
+  const [view, app, sw, asset] = await Promise.all([
+    readFile(new URL('../js/views/alarms.js', import.meta.url), 'utf8'),
+    readFile(new URL('../js/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../sw.js', import.meta.url), 'utf8'),
+    stat(new URL('../assets/keepalive.wav', import.meta.url)),
+  ]);
+  assert.ok(view.includes('وضع عمل المنبه في الخلفية'));
+  assert.ok(view.includes('استهلاك خفيف'));
+  assert.ok(view.includes('خلال ساعتين'));
+  assert.ok(view.includes('لا بعد إغلاقه تمامًا'));
+  assert.ok(view.includes('s.settings.alarmBackgroundMode = checked'));
+  assert.ok(view.includes('تفعيل إشعارات المنبه'));
+  assert.ok(view.includes('Notification.requestPermission()'));
+  assert.ok(view.includes("Notification.permission === 'default'"));
+  assert.ok(view.includes('ctx.syncBackgroundKeepAlive({ fromGesture: true })'));
+  assert.ok(app.includes("window.addEventListener('pageshow', catchUpAlarmChecks)"));
+  assert.ok(app.includes("window.addEventListener('focus', catchUpAlarmChecks)"));
+  assert.ok(app.includes('showSystemNotification(title, body, `alarm-${alarm.id}`, true)'));
+  assert.ok(app.includes('keepAliveSuppressed = true;'));
+  assert.ok(app.includes('backgroundKeepAlive.suspend();'));
+  assert.ok(sw.includes("'./js/background-audio.js'"));
+  assert.ok(sw.includes('zad-al-yawm-v22'));
+  const audioPrecache = sw.slice(sw.indexOf('AUDIO_PRECACHE'));
+  assert.ok(audioPrecache.includes("'./assets/keepalive.wav'"));
+  const corePrecache = sw.slice(sw.indexOf('CORE_PRECACHE'), sw.indexOf('AUDIO_CACHE'));
+  assert.ok(!corePrecache.includes('keepalive'), 'keep-alive audio is best-effort, not atomic core');
+  assert.ok(asset.size > 10000 && asset.size < 100000, 'tiny local loop asset');
 });
