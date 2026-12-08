@@ -56,6 +56,7 @@ export function msUntilMidnightInTz(tz, now = new Date()) {
 
 const timeFormatters = new Map();
 export function formatTimeInTz(tz, date) {
+  if (!Number.isFinite(date?.getTime())) return '--:--';
   let fmt = timeFormatters.get(tz);
   if (!fmt) {
     fmt = new Intl.DateTimeFormat('ar-SA-u-nu-latn', {
@@ -75,14 +76,21 @@ export function formatGregorianAr(tz, date = new Date()) {
 // Hijri date via the Umm al-Qura calendar built into Intl (islamic-umalqura).
 // offsetDays lets the user align with a local moon-sighting announcement.
 export function hijriParts(tz, date = new Date(), offsetDays = 0) {
-  const shifted = new Date(date.getTime() + offsetDays * 86400000);
+  // Weekday belongs to the actual day; the offset shifts only the Hijri
+  // civil date (shifting the instant double-jumps across DST changes).
+  const weekday = new Intl.DateTimeFormat('ar-SA-u-nu-latn', {
+    timeZone: tz, weekday: 'long',
+  }).format(date);
+  const shiftedKey = addDaysToKey(dateKeyInTz(tz, date), offsetDays);
+  const { year, month, day } = parseDateKey(shiftedKey);
+  const shifted = new Date(Date.UTC(year, month - 1, day, 12));
   const fmt = new Intl.DateTimeFormat('ar-SA-u-ca-islamic-umalqura-nu-latn', {
-    timeZone: tz, day: 'numeric', month: 'long', year: 'numeric', weekday: 'long',
+    timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric',
   });
   const parts = {};
   for (const p of fmt.formatToParts(shifted)) parts[p.type] = p.value;
   return {
-    weekday: parts.weekday,
+    weekday,
     day: Number(parts.day),
     month: parts.month,
     year: Number(String(parts.year).replace(/[^\d]/g, '')),
@@ -107,5 +115,6 @@ export function formatCountdownAr(ms) {
   if (h > 0 && m > 0) return `بعد ${h} ساعة و${m} دقيقة`;
   if (h > 0) return `بعد ${h} ساعة`;
   if (m > 1) return `بعد ${m} دقيقة`;
+  if (m === 1) return 'بعد دقيقة';
   return 'الآن';
 }

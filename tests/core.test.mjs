@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
 
 import { createPrayerEngine, qiblaBearingFormula, METHODS } from '../js/prayer.js';
-import { dateKeyInTz, addDaysToKey, hijriParts, msUntilMidnightInTz } from '../js/time.js';
+import { dateKeyInTz, addDaysToKey, hijriParts, msUntilMidnightInTz, formatCountdownAr } from '../js/time.js';
 import {
   defaultState, migrate, Store, CITIES, COUNTRIES, nearestCity,
   suggestedMethodForCountry, isValidTimeZone, SCHEMA_VERSION,
@@ -14,14 +14,16 @@ import {
 import {
   increment, decrement, categoryProgress, normalizeArabic, searchAdhkar,
 } from '../js/adhkar.js';
-import { TONE_FILES } from '../js/tones.js';
+import { TONE_FILES, TonePlayer } from '../js/tones.js';
 import {
   citySourceDescription, compassHeadingFromEvent, geolocationErrorMessage,
-  headingDifference, resolveCurrentPlace, smoothHeading,
+  headingDifference, qiblaMarkerPosition, resolveCurrentPlace, smoothHeading,
 } from '../js/location.js';
 import { ALARM_TONES } from '../js/alarms.js';
 import {
   markRead, readOnDate, khatmahProgress, globalIndex, fromGlobalIndex, ayahAudioUrl,
+  BASMALA_TEXT, splitAyahBasmala, displayAyahText, normalizeQuranAyahs,
+  indexQuranText, searchQuran,
 } from '../js/quran.js';
 
 // The vendored UMD bundle sets a global; load it the way the browser does
@@ -557,7 +559,7 @@ test('alarm tone list is 15 file tones plus adhan; version visible', async () =>
     readFile(new URL('../package.json', import.meta.url), 'utf8'),
   ]);
   const version = JSON.parse(pkg).version;
-  assert.equal(version, '1.3.2');
+  assert.equal(version, '1.3.5');
   assert.ok(more.includes(`APP_VERSION = '${version}'`));
   assert.ok(more.includes('الإصدار ${APP_VERSION}'));
 });
@@ -585,4 +587,309 @@ test('quran reader bar is compact with collapsible tools and all controls kept',
   assert.ok(css.includes('max-height: 52dvh; overflow-y: auto;'));
   assert.ok(css.includes('.quran-end-spacer'));
   assert.ok(view.includes("class: 'quran-end-spacer'"));
+});
+
+
+// --- Ordinary-alarm sound regression tests (iPhone autoplay) ---
+// The bug: a fresh Audio element was created at fire time, never unlocked
+// by a user gesture, so iOS rejected play() and the alarm rang silently.
+function fakeAudioClass(playResults = []) {
+  const instances = [];
+  class FakeAudio {
+    constructor() {
+      this.src = ''; this.loop = false; this.muted = false; this.volume = 1;
+      this.currentTime = 0; this.paused = true; this.listeners = {};
+      this.playCalls = 0; this.mutedAtPlay = [];
+      instances.push(this);
+    }
+    addEventListener(name, fn) { this.listeners[name] = fn; }
+    load() {}
+    pause() { this.paused = true; }
+    removeAttribute() { this.src = ''; }
+    play() {
+      this.playCalls += 1;
+      this.mutedAtPlay.push(this.muted);
+      const result = playResults.length ? playResults.shift() : 'ok';
+      if (result === 'reject') return Promise.reject(new Error('NotAllowedError'));
+      this.paused = false;
+      return Promise.resolve();
+    }
+  }
+  return { FakeAudio, instances };
+}
+function fakeContextClass({ resumeWorks = true } = {}) {
+  const made = { oscillators: 0 };
+  class FakeContext {
+    constructor() { this.state = 'suspended'; this.currentTime = 0; this.destination = {}; }
+    async resume() { if (resumeWorks) this.state = 'running'; }
+    createOscillator() {
+      made.oscillators += 1;
+      return { type: '', frequency: { value: 0 }, connect: (n) => n, start() {}, stop() {} };
+    }
+    createGain() {
+      return {
+        gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+        connect: (n) => n,
+      };
+    }
+  }
+  return { FakeContext, made };
+}
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test('tone player reuses one element, primes muted, stop keeps src loaded', async () => {
+  const { FakeAudio, instances } = fakeAudioClass();
+  const { FakeContext } = fakeContextClass();
+  const player = new TonePlayer({ AudioCtor: FakeAudio, AudioContextCtor: FakeContext });
+  assert.equal(await player.prime('beep'), true);
+  assert.equal(instances.length, 1);
+  assert.deepEqual(instances[0].mutedAtPlay, [true]); // priming is silent
+  assert.equal(instances[0].muted, false); // restored for the real ring
+  assert.equal(player.play('beep', { loop: true, volume: 1.5 }), true);
+  await flush();
+  assert.equal(instances.length, 1, 'same unlocked element rings the alarm');
+  assert.equal(instances[0].volume, 1, 'volume above 1 clamps, never throws');
+  assert.equal(player.playing, true);
+  player.stop();
+  assert.equal(player.playing, false);
+  assert.equal(instances[0].src, TONE_FILES.beep, 'stop must not clear src/unlock');
+});
+
+test('blocked tone playback retries once then falls back to generated beeps', async () => {
+  // prime() play + alarm attempt + one retry all reject -> beep fallback.
+  const { FakeAudio, instances } = fakeAudioClass(['reject', 'reject', 'reject']);
+  const { FakeContext, made } = fakeContextClass();
+  let failures = 0;
+  const player = new TonePlayer({
+    AudioCtor: FakeAudio, AudioContextCtor: FakeContext,
+    onFailure: () => { failures += 1; },
+  });
+  await player.prime('classic-clock');
+  player.play('classic-clock', { loop: true });
+  await flush(); await flush(); await flush();
+  assert.equal(instances[0].playCalls, 3, 'prime + attempt + one retry');
+  assert.ok(made.oscillators >= 3, 'fallback beep pattern started');
+  assert.equal(player.playing, true, 'alarm is audibly ringing via fallback');
+  assert.equal(failures, 0);
+  player.stop();
+  assert.equal(player.playing, false);
+});
+
+test('when no audio can start, onFailure fires instead of silent ringing', async () => {
+  const { FakeAudio } = fakeAudioClass(['reject', 'reject']);
+  const { FakeContext } = fakeContextClass({ resumeWorks: false });
+  let failures = 0;
+  const player = new TonePlayer({
+    AudioCtor: FakeAudio, AudioContextCtor: FakeContext,
+    onFailure: () => { failures += 1; },
+  });
+  player.play('beep', { loop: true });
+  await flush(); await flush(); await flush();
+  assert.equal(failures, 1);
+  assert.equal(player.playing, false);
+});
+
+test('alarm sheet offers tap-to-ring and gestures prime audio (wiring)', async () => {
+  const [app, alarmsView] = await Promise.all([
+    readFile(new URL('../js/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../js/views/alarms.js', import.meta.url), 'utf8'),
+  ]);
+  assert.ok(app.includes('تشغيل الصوت الآن'));
+  assert.ok(app.includes('unlockAudioFromGesture'));
+  assert.ok(app.includes('playFallback'));
+  assert.ok(alarmsView.includes('ctx.primeAlarmAudio(toneSelect.value)'));
+  assert.ok(alarmsView.includes('ctx.primeAlarmAudio(alarm.tone)'));
+});
+
+test('audit fixes: first ayah read mark, import marker, counter bucket shape', () => {
+  const state = defaultState();
+  // globalIndex is 0-based: 1:1 is index 0 and must survive sanitize;
+  // 6236 is not a real ayah and must be dropped.
+  state.quran.read = { 0: '2026-12-08', 6235: '2026-12-08', 6236: '2026-12-08' };
+  state.adhkar.counts = { morning: { date: '2026-12-08', items: [] } };
+  state.settings.city.country = { bad: true };
+  const clean = migrate(state);
+  assert.deepEqual(Object.keys(clean.quran.read).sort(), ['0', '6235']);
+  assert.deepEqual(clean.adhkar.counts.morning.items, {});
+  assert.equal(clean.settings.city.country, '');
+  const store = new Store({ getItem: () => null, setItem: () => {} });
+  assert.throws(() => store.importJSON('{"settings":{}}'), /صالحة/);
+  assert.throws(() => store.importJSON('x'.repeat(5 * 1024 * 1024 + 1)), /كبير/);
+});
+
+test('audit fixes: polar times finite, hijri weekday, countdown wording', async () => {
+  const settings = defaultState().settings;
+  settings.city = { name: 'Tromsø', lat: 69.6492, lon: 18.9553, tz: 'Europe/Oslo' };
+  settings.method = 'MuslimWorldLeague';
+  for (const key of ['2026-06-21', '2026-12-21']) {
+    const times = engine.timesForDate(settings, key);
+    for (const [id, at] of Object.entries(times)) {
+      assert.ok(Number.isFinite(at.getTime()), `${key} ${id}`);
+    }
+    assert.ok(engine.nextPrayer(settings, key, new Date(`${key}T12:00:00Z`)));
+  }
+  // 2026-12-09 in Riyadh is Wednesday; a +1 Hijri offset must not move it.
+  const hijri = hijriParts('Asia/Riyadh', new Date('2026-12-09T09:00:00Z'), 1);
+  assert.equal(hijri.weekday, 'الأربعاء');
+  assert.equal(formatCountdownAr(30000), 'بعد دقيقة');
+  assert.equal(formatCountdownAr(0), 'الآن');
+  const sw = await readFile(new URL('../sw.js', import.meta.url), 'utf8');
+  assert.ok(sw.includes('AUDIO_CACHE'));
+  assert.ok(sw.includes('Promise.allSettled'));
+  assert.ok(sw.includes("k.startsWith('zad-al-yawm-')"));
+});
+
+// --- Basmala heading regression tests (v1.3.4) ---
+// The source prefixes the basmala to ayah 1; it must be a separate
+// unnumbered heading, not part of ayah 1 (screenshot: Al-Baqarah 2:1).
+test('basmala split: Baqarah, Fatiha, Tawbah, Naml edge cases', () => {
+  const baqarah = splitAyahBasmala(2, 1, `${BASMALA_TEXT} الٓمٓ`);
+  assert.equal(baqarah.basmala, BASMALA_TEXT);
+  assert.equal(baqarah.text, 'الٓمٓ');
+  // Plain/imla'i spelling variant also matches.
+  assert.equal(
+    displayAyahText(36, 1, 'بسم الله الرحمن الرحيم يسٓ'),
+    'يسٓ',
+  );
+  // Al-Fatiha: basmala IS ayah 1, kept as-is with no separate heading.
+  assert.deepEqual(splitAyahBasmala(1, 1, BASMALA_TEXT), { basmala: null, text: BASMALA_TEXT });
+  // At-Tawbah: no basmala heading, ayah 1 untouched.
+  const tawbah = 'بَرَآءَةٌ مِّنَ ٱللَّهِ وَرَسُولِهِۦٓ';
+  assert.deepEqual(splitAyahBasmala(9, 1, tawbah), { basmala: null, text: tawbah });
+  // An-Naml: heading separated from 27:1; basmala inside 27:30 intact.
+  assert.equal(displayAyahText(27, 1, `${BASMALA_TEXT} طسٓ`), 'طسٓ');
+  const naml30 = `إِنَّهُۥ مِن سُلَيْمَٰنَ وَإِنَّهُۥ ${BASMALA_TEXT} أَلَّا تَعْلُوا۟ عَلَىَّ`;
+  assert.deepEqual(splitAyahBasmala(27, 30, naml30), { basmala: null, text: naml30 });
+  // Only ayah 1 is touched, and near-miss openings are not mangled.
+  assert.equal(displayAyahText(2, 2, `${BASMALA_TEXT} ذَٰلِكَ`), `${BASMALA_TEXT} ذَٰلِكَ`);
+  const nearMiss = 'بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ شَىْءٌ';
+  assert.equal(displayAyahText(50, 1, nearMiss), nearMiss);
+  // Already-clean ayah 1 still gets the heading, text unchanged.
+  assert.deepEqual(splitAyahBasmala(2, 1, 'الٓمٓ'), { basmala: BASMALA_TEXT, text: 'الٓمٓ' });
+});
+
+test('basmala split applies to cached text and search without re-download', () => {
+  const cached = {
+    edition: 'quran-uthmani',
+    ayahs: [
+      { s: 1, a: 1, t: BASMALA_TEXT },
+      { s: 2, a: 1, t: `${BASMALA_TEXT} الٓمٓ` },
+      { s: 9, a: 1, t: 'بَرَآءَةٌ مِّنَ ٱللَّهِ' },
+      { s: 27, a: 30, t: `وَإِنَّهُۥ ${BASMALA_TEXT} أَلَّا تَعْلُوا۟` },
+    ],
+  };
+  const stored = indexQuranText(cached);
+  assert.equal(stored.bySurah.get(2)[0].t, 'الٓمٓ');
+  assert.equal(stored.basmalaBySurah.get(2), BASMALA_TEXT);
+  assert.equal(stored.basmalaBySurah.has(1), false);
+  assert.equal(stored.basmalaBySurah.has(9), false);
+  assert.equal(stored.bySurah.get(1)[0].t, BASMALA_TEXT);
+  assert.ok(stored.bySurah.get(27)[0].t.includes(BASMALA_TEXT));
+  // The cached record itself is not mutated.
+  assert.equal(cached.ayahs[1].t, `${BASMALA_TEXT} الٓمٓ`);
+  // Normalizing a fresh download is idempotent.
+  const once = normalizeQuranAyahs(cached.ayahs);
+  assert.deepEqual(normalizeQuranAyahs(once), once);
+  assert.equal(once[1].t, 'الٓمٓ');
+
+  const meta = { surahs: Array.from({ length: 114 }, (_, i) => ({ name: `سورة ${i + 1}` })) };
+  const hits = searchQuran(stored, meta, 'بسم الله الرحمن الرحيم');
+  // Fatiha 1:1 and Naml 27:30 only — not every surah's ayah 1.
+  assert.deepEqual(hits.map((h) => [h.surah, h.ayah]), [[1, 1], [27, 30]]);
+  const alm = searchQuran(stored, meta, 'الم');
+  assert.equal(alm.length, 1);
+  assert.deepEqual([alm[0].surah, alm[0].ayah, alm[0].text], [2, 1, 'الٓمٓ']);
+});
+
+test('reader: basmala heading, top prev/next surah, natural spacing', async () => {
+  const [view, css, sw] = await Promise.all([
+    readFile(new URL('../js/views/quran.js', import.meta.url), 'utf8'),
+    readFile(new URL('../css/app.css', import.meta.url), 'utf8'),
+    readFile(new URL('../sw.js', import.meta.url), 'utf8'),
+  ]);
+  // Both navigation buttons visible at the top, above the text card,
+  // disabled only at surah 1 / 114 — no need to open «الأدوات».
+  const navAt = view.indexOf("class: 'surah-nav'");
+  assert.ok(navAt > 0 && navAt < view.indexOf("class: 'quran-text card'"));
+  const nav = view.slice(navAt, view.indexOf("class: 'quran-text card'"));
+  assert.ok(nav.includes("text: 'السورة السابقة'"));
+  assert.ok(nav.includes("text: 'السورة التالية'"));
+  assert.ok(nav.includes('disabled: surahNumber <= 1'));
+  assert.ok(nav.includes('disabled: surahNumber >= 114'));
+  // Duplicates removed from the tools panel; index remains there.
+  const tools = view.slice(view.indexOf('const toolsPanel'));
+  assert.ok(!tools.includes('السورة السابقة') && !tools.includes('السورة التالية'));
+  assert.ok(tools.includes('فهرس السور'));
+  // Basmala heading rendered before the ayah nodes; share strips it too.
+  assert.ok(view.includes("class: 'basmala'"));
+  assert.ok(view.indexOf("class: 'basmala'") < view.indexOf('const ayahNodes'));
+  assert.ok(view.includes('displayAyahText(surahNumber, selected, ayah.t)'));
+  // No justified stretching of short lines; comfortable nav tap targets.
+  const quranText = css.slice(css.indexOf('.quran-text {'), css.indexOf('.quran-text .ayah'));
+  assert.ok(quranText.includes('text-align: start'));
+  assert.ok(!quranText.includes('justify'));
+  assert.ok(css.includes('.surah-nav-btn'));
+  assert.ok(css.includes('min-height: 48px'));
+  assert.ok(sw.includes("zad-al-yawm-v19"));
+});
+
+test('qibla marker and needle geometry wraps across 0/360', () => {
+  // Aligned: marker at the top of the dial, needle unrotated.
+  const aligned = qiblaMarkerPosition(243.8, 243.8);
+  assert.equal(aligned.angle, 0);
+  assert.ok(Math.abs(aligned.left - 50) < 1e-9);
+  assert.ok(Math.abs(aligned.top - 12) < 1e-9); // 50 - 38 radius
+  // Wrap-around: bearing just past north, heading just before it.
+  const right = qiblaMarkerPosition(10, 350);
+  assert.equal(right.angle, 20);
+  assert.ok(right.left > 50 && right.top < 50);
+  const left = qiblaMarkerPosition(350, 10);
+  assert.equal(left.angle, -20);
+  assert.ok(left.left < 50 && left.top < 50);
+  // Marker stays on the 38% radius circle for arbitrary headings, so the
+  // 38%-tall needle tip always meets it.
+  for (const [bearing, heading] of [[0, 0], [90, 200], [243.8, 10], [359, 1], [180, 0]]) {
+    const pos = qiblaMarkerPosition(bearing, heading);
+    const dist = Math.hypot(pos.left - 50, pos.top - 50);
+    assert.ok(Math.abs(dist - 38) < 1e-9, `${bearing}/${heading} dist ${dist}`);
+    assert.equal(pos.angle, headingDifference(bearing, heading));
+  }
+});
+
+test('qibla page: dark emerald dial, gold needle, guidance pill (v1.3.5)', async () => {
+  const [view, css, sw] = await Promise.all([
+    readFile(new URL('../js/views/prayer.js', import.meta.url), 'utf8'),
+    readFile(new URL('../css/app.css', import.meta.url), 'utf8'),
+    readFile(new URL('../sw.js', import.meta.url), 'utf8'),
+  ]);
+  const qibla = view.slice(view.indexOf('export function renderQibla'),
+    view.indexOf('// ---- City & location settings ----'));
+  // Dark panel + dial decorations + guidance pill + gold location button.
+  for (const cls of [
+    'qibla-panel', 'dial-ticks', 'dial-star', 'compass-notch',
+    'qibla-guidance', 'qibla-guide-main', 'qibla-guide-sub', 'btn btn-gold',
+  ]) assert.ok(qibla.includes(cls), cls);
+  // Needle rotates with the marker from the shared geometry helper.
+  assert.ok(qibla.includes('qiblaMarkerPosition(bearing, heading)'));
+  assert.ok(qibla.includes('needle.style.transform = `rotate(${pos.angle}deg)`'));
+  // Guidance states preserved: angle before live, turn direction, aligned.
+  assert.ok(qibla.includes('من الشمال باتجاه عقارب الساعة'));
+  assert.ok(qibla.includes("diff > 0 ? 'يمينًا' : 'يسارًا'"));
+  assert.ok(qibla.includes('أنت تواجه القبلة الآن ✓'));
+  assert.ok(qibla.includes('Math.abs(diff) <= 5'));
+  // Existing flows untouched: location, compass permission, cleanup, aria.
+  for (const keep of [
+    'استخدم موقعي الحالي', 'تفعيل البوصلة', 'DeviceOrientationEvent.requestPermission',
+    'ctx.onCleanup', 'بوصلة القبلة. زاوية القبلة', 'smoothHeading(smoothedHeading, heading, 0.25)',
+  ]) assert.ok(qibla.includes(keep), keep);
+  // Dial styling: dark emerald face, gold ring/ticks/needle, cream cardinals.
+  const dialCss = css.slice(css.indexOf('/* Qibla'), css.indexOf('/* Table'));
+  assert.ok(dialCss.includes('radial-gradient(circle at 35% 28%, #16624d'));
+  assert.ok(dialCss.includes('border: 3px solid #c69c42'));
+  assert.ok(dialCss.includes('repeating-conic-gradient'));
+  assert.ok(dialCss.includes('color: #f5efdc'));
+  assert.ok(dialCss.includes('height: 38%'));
+  assert.ok(dialCss.includes('transform-origin: 50% 100%'));
+  assert.ok(css.includes('.btn-gold'));
+  assert.ok(sw.includes('zad-al-yawm-v19'));
 });

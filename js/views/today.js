@@ -18,7 +18,7 @@ export function prayerTable(ctx, dateKey) {
     el('li', {
       class: [
         id === next.id && next.dateKey === dateKey ? 'is-next' : '',
-        current?.id === id ? 'is-current' : '',
+        current?.id === id && current.dateKey === dateKey ? 'is-current' : '',
         id === 'sunrise' ? 'is-sunrise' : '',
       ].join(' ').trim(),
     }, [

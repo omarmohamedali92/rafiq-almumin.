@@ -67,12 +67,15 @@ button { cursor: pointer; }
 #app-header {
   position: sticky; top: 0; z-index: 30;
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: calc(env(safe-area-inset-top, 0px) + 10px) 16px 10px;
+  padding: calc(env(safe-area-inset-top, 0px) + 10px)
+    max(16px, env(safe-area-inset-right, 0px)) 10px
+    max(16px, env(safe-area-inset-left, 0px));
   background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
 }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand > div { min-width: 0; }
 .brand-icon { border-radius: 9px; }
 .brand-name { margin: 0; font-weight: 800; font-size: 1.15rem; color: var(--primary-strong); }
 html[data-theme="dark"] .brand-name { color: var(--primary-strong); }
@@ -95,7 +98,9 @@ html[data-theme="dark"] .brand-name { color: var(--primary-strong); }
 
 main#view {
   flex: 1;
-  padding: 16px 16px calc(var(--tab-bar-h) + env(safe-area-inset-bottom, 0px) + 28px);
+  padding: 16px max(16px, env(safe-area-inset-right, 0px))
+    calc(var(--tab-bar-h) + env(safe-area-inset-bottom, 0px) + 28px)
+    max(16px, env(safe-area-inset-left, 0px));
   outline: none;
 }
 .view-title { font-size: 1.45rem; font-weight: 800; margin: 4px 0 4px; }
@@ -152,6 +157,11 @@ main#view {
 }
 .btn:active { transform: scale(0.98); }
 .btn-secondary { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+.btn-gold {
+  background: linear-gradient(160deg, #dcb968 0%, #c69c42 55%, #a97f2c 100%);
+  color: #2a1f05; border-color: rgba(120, 88, 20, 0.45);
+  box-shadow: 0 4px 14px rgba(169, 127, 44, 0.35);
+}
 .btn-ghost { background: transparent; color: var(--primary-strong); border-color: var(--border); }
 .btn-danger { background: transparent; color: var(--danger); border-color: var(--border); }
 .btn-small { min-height: 44px; padding: 6px 14px; font-size: 0.92rem; }
@@ -244,7 +254,11 @@ html[dir="ltr"] .switch input:checked + .track::after { transform: translateX(22
 
 /* Quran */
 .quran-text {
-  font-family: var(--font-quran); line-height: 2.3; text-align: justify;
+  font-family: var(--font-quran); line-height: 2.15;
+  /* Start-aligned (right in RTL), not justified: justification stretched
+     short lines into cavernous word gaps on a phone. Natural spacing
+     keeps the continuous mushaf-like ayah flow readable. */
+  text-align: start; word-spacing: normal; letter-spacing: 0;
 }
 .quran-text .ayah { cursor: pointer; border-radius: 6px; padding: 0 2px; }
 .quran-text .ayah.selected { background: var(--accent-soft); }
@@ -256,14 +270,21 @@ html[dir="ltr"] .switch input:checked + .track::after { transform: translateX(22
   padding: 12px; margin: 18px 0 8px; border: 1px solid var(--border);
   border-radius: var(--radius-s); background: var(--surface-2);
 }
-.basmala { text-align: center; font-family: var(--font-quran); font-size: 1.4rem; margin: 10px 0; }
+.basmala {
+  text-align: center; font-family: var(--font-quran);
+  font-size: 1em; line-height: 1.9; margin: 0 0 0.3em;
+}
+.surah-nav { display: flex; gap: 10px; margin: 10px 0 14px; }
+.surah-nav-btn {
+  flex: 1 1 0; min-height: 48px; padding-inline: 10px; white-space: nowrap;
+}
 .reader-bar {
   position: sticky; bottom: calc(var(--tab-bar-h) + env(safe-area-inset-bottom, 0px) + 8px);
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   box-shadow: var(--shadow); padding: 8px 10px; margin-top: 16px; z-index: 20;
 }
 .reader-bar .btn-row { align-items: center; }
-.reader-bar-main { display: flex; align-items: center; gap: 8px; }
+.reader-bar-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .reader-selected {
   margin: 0; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums;
 }
@@ -278,34 +299,108 @@ html[dir="ltr"] .switch input:checked + .track::after { transform: translateX(22
 }
 .quran-end-spacer { height: calc(var(--tab-bar-h) + env(safe-area-inset-bottom, 0px) + 72px); }
 
-/* Qibla */
+/* Qibla — dark emerald dial with gold ring (design «الداكنة الفاخرة») */
 .compass-wrap { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.qibla-panel {
+  width: 100%; display: flex; flex-direction: column; align-items: center; gap: 16px;
+  padding: 24px 16px 20px; border-radius: 24px; position: relative; overflow: hidden;
+  background: var(--hero-grad); color: #f5efdc; box-shadow: var(--shadow);
+}
+.qibla-panel::after {
+  content: ""; position: absolute; inset-inline-end: -56px; top: -56px;
+  width: 170px; height: 170px; border-radius: 50%;
+  border: 26px solid rgba(217, 180, 91, 0.14); pointer-events: none;
+}
 .compass {
-  width: min(78vw, 320px); height: min(78vw, 320px); border-radius: 50%;
-  border: 2px solid var(--border); background: var(--surface); position: relative;
-  box-shadow: var(--shadow);
+  width: min(80vw, 330px); height: min(80vw, 330px); border-radius: 50%;
+  border: 3px solid #c69c42; position: relative; flex: none;
+  background: radial-gradient(circle at 35% 28%, #16624d 0%, #0a4636 55%, #063126 100%);
+  box-shadow:
+    0 14px 30px rgba(0, 0, 0, 0.38),
+    inset 0 2px 6px rgba(255, 244, 200, 0.35),
+    inset 0 -14px 28px rgba(0, 0, 0, 0.45);
 }
-.compass .rose { position: absolute; inset: 0; transition: transform 0.15s linear; }
+.compass::before {
+  content: ""; position: absolute; inset: 11px; border-radius: 50%;
+  border: 1px solid rgba(217, 180, 91, 0.55); pointer-events: none;
+}
+.compass::after {
+  /* Glass sheen over the dial. */
+  content: ""; position: absolute; inset: 0; border-radius: 50%; z-index: 5;
+  background: radial-gradient(ellipse 62% 40% at 32% 16%, rgba(255, 255, 255, 0.20), transparent 70%);
+  pointer-events: none;
+}
+.compass .rose { position: absolute; inset: 0; z-index: 1; transition: transform 0.15s linear; }
+.compass .dial-ticks {
+  position: absolute; inset: 3.5%; border-radius: 50%;
+  background:
+    repeating-conic-gradient(from -1.25deg, rgba(240, 214, 150, 0.95) 0deg 2.5deg, transparent 2.5deg 30deg),
+    repeating-conic-gradient(from -0.6deg, rgba(217, 180, 91, 0.65) 0deg 1.2deg, transparent 1.2deg 5deg);
+  -webkit-mask: radial-gradient(closest-side, transparent 79%, #000 80% 96%, transparent 97%);
+  mask: radial-gradient(closest-side, transparent 79%, #000 80% 96%, transparent 97%);
+}
+.compass .dial-star {
+  position: absolute; left: 50%; top: 50%; width: 52%; height: 52%;
+  transform: translate(-50%, -50%) rotate(22.5deg);
+  border: 1px solid rgba(217, 180, 91, 0.28);
+}
+.compass .dial-star::before {
+  content: ""; position: absolute; inset: 0; transform: rotate(45deg);
+  border: 1px solid rgba(217, 180, 91, 0.28);
+}
 .compass .cardinal {
-  position: absolute; font-weight: 800; color: var(--muted); font-size: 1rem;
-  transform: translate(-50%, -50%);
-}
-.compass .qibla-arrow {
-  position: absolute; left: 50%; top: 50%; width: 0; height: 0;
-  transform-origin: 0 0;
-}
-.compass .qibla-arrow::before {
-  content: "🕋"; position: absolute; font-size: 2rem;
-  transform: translate(-50%, -50%);
+  position: absolute; font-weight: 800; color: #f5efdc; font-size: 1.15rem;
+  transform: translate(-50%, -50%); text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
 }
 .compass .needle {
-  position: absolute; left: 50%; top: 6%; width: 4px; height: 44%;
-  background: var(--accent); border-radius: 4px; transform: translateX(-50%);
+  /* Gold arrow from the dial center (bottom edge) to the Kaaba marker,
+     38% of the dial tall to match the marker radius. Rotated in JS. */
+  position: absolute; left: calc(50% - 11px); bottom: 50%; z-index: 2;
+  width: 22px; height: 38%; transform-origin: 50% 100%;
+  background: linear-gradient(90deg, #a97f2c, #e8c877 50%, #a97f2c);
+  clip-path: polygon(50% 0, 100% 20%, 63% 20%, 63% 100%, 37% 100%, 37% 20%, 0 20%);
+  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.45));
+}
+.compass .qibla-arrow {
+  position: absolute; left: 50%; top: 50%; width: 0; height: 0; z-index: 3;
+}
+.compass .qibla-arrow::before {
+  content: "🕋"; position: absolute; font-size: 2.1rem; line-height: 1;
+  transform: translate(-50%, -50%);
+  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.55));
 }
 .compass .center-dot {
-  position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; border-radius: 50%;
-  background: var(--primary); transform: translate(-50%, -50%);
+  position: absolute; left: 50%; top: 50%; z-index: 4;
+  width: 20px; height: 20px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #f0d696, #c69c42 60%, #8a671f);
+  border: 2px solid rgba(60, 42, 8, 0.65);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+  transform: translate(-50%, -50%);
 }
+.compass .compass-notch {
+  position: absolute; left: 50%; top: 5px; z-index: 4;
+  transform: translateX(-50%);
+  border-inline: 9px solid transparent; border-top: 14px solid #e8c877;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.5));
+}
+.qibla-guidance {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  min-width: min(320px, 100%); padding: 10px 26px; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(217, 180, 91, 0.65);
+  text-align: center; position: relative; z-index: 1;
+}
+.qibla-guidance .qibla-guide-main {
+  font-size: 1.3rem; font-weight: 800; color: #f0d696; line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.qibla-guidance .qibla-guide-sub { font-size: 0.88rem; color: rgba(245, 239, 220, 0.85); }
+.qibla-guidance.is-aligned {
+  background: rgba(47, 158, 126, 0.28); border-color: #57c29f;
+}
+.qibla-guidance.is-aligned .qibla-guide-main { color: #a9e8cf; }
+.compass-wrap > .btn { width: min(340px, 100%); }
+.qibla-source { margin: 0; color: rgba(245, 239, 220, 0.88); position: relative; z-index: 1; }
+.qibla-source-warn { font-weight: 700; color: #f0d696; }
 
 /* Table (monthly) */
 .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }

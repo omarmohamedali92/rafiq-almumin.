@@ -36,6 +36,6 @@ createServer(async (req, res) => {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('غير موجود');
   }
-}).listen(port, () => {
+}).listen(port, '127.0.0.1', () => {
   console.log(`رفيق المؤمن يعمل على http://localhost:${port}`);
 });

@@ -3,13 +3,14 @@ import { PRAYERS, METHODS, COUNTDOWN_PRAYERS } from '../prayer.js';
 import { CITIES, COUNTRIES, isValidTimeZone } from '../store.js';
 import {
   citySourceDescription, compassHeadingFromEvent, currentScreenOrientationAngle,
-  geolocationErrorMessage, headingDifference, placeLabel, resolveCurrentPlace,
-  smoothHeading,
+  geolocationErrorMessage, headingDifference, placeLabel, qiblaMarkerPosition,
+  resolveCurrentPlace, smoothHeading,
 } from '../location.js';
 import {
   dateKeyInTz, formatTimeInTz, formatCountdown, addDaysToKey, parseDateKey,
 } from '../time.js';
 import { prayerTable } from './today.js';
+import { normalizeArabic } from '../adhkar.js';
 
 export function renderPrayer(ctx, root) {
   const { store, engine, go } = ctx;
@@ -240,24 +241,27 @@ export function renderQibla(ctx, root) {
   const source = citySourceDescription(city);
 
   const rose = el('div', { class: 'rose', 'aria-hidden': 'true' }, [
-    cardinal('ش', '50%', '7%'),
-    cardinal('ق', '93%', '50%'),
-    cardinal('ج', '50%', '93%'),
-    cardinal('غ', '7%', '50%'),
+    el('div', { class: 'dial-ticks' }),
+    el('div', { class: 'dial-star' }),
+    cardinal('ش', '50%', '14%'),
+    cardinal('ق', '86%', '50%'),
+    cardinal('ج', '50%', '86%'),
+    cardinal('غ', '14%', '50%'),
   ]);
+  const needle = el('div', { class: 'needle', 'aria-hidden': 'true' });
   const arrow = el('div', { class: 'qibla-arrow', 'aria-hidden': 'true' });
-  // Position the Kaaba marker on the bearing around the dial.
+  // Position the Kaaba marker on the bearing around the dial and rotate the
+  // gold needle so it always connects the dial center to that marker.
   const placeArrow = (heading) => {
-    const angle = ((bearing - heading) * Math.PI) / 180;
-    const radius = 38; // percent of dial
-    arrow.style.left = `${50 + radius * Math.sin(angle)}%`;
-    arrow.style.top = `${50 - radius * Math.cos(angle)}%`;
+    const pos = qiblaMarkerPosition(bearing, heading);
+    arrow.style.left = `${pos.left}%`;
+    arrow.style.top = `${pos.top}%`;
+    needle.style.transform = `rotate(${pos.angle}deg)`;
   };
   placeArrow(0);
 
   const sourceEl = el('p', {
-    class: source.isCurrentLocation ? 'center muted' : 'center',
-    style: source.isCurrentLocation ? '' : 'font-weight:700',
+    class: source.isCurrentLocation ? 'center qibla-source' : 'center qibla-source qibla-source-warn',
     role: 'status',
     text: source.text,
   });
@@ -267,7 +271,15 @@ export function renderQibla(ctx, root) {
     'aria-live': 'polite',
     text: `زاوية القبلة من ${placeLabel(city)}: ${bearing.toFixed(1)}° من الشمال باتجاه عقارب الساعة. وجّه أعلى الهاتف نحو الشمال ثم اتبع علامة الكعبة، أو فعّل البوصلة.`,
   });
-  const headingEl = el('p', { class: 'center', style: 'font-weight:700', hidden: true });
+  // Guidance pill: qibla angle from north before the compass is live, then
+  // the turn direction + degrees remaining (or the aligned state).
+  const guideMain = el('span', {
+    class: 'qibla-guide-main', text: `زاوية القبلة ${bearing.toFixed(1)}°`,
+  });
+  const guideSub = el('span', {
+    class: 'qibla-guide-sub', text: 'من الشمال باتجاه عقارب الساعة',
+  });
+  const headingEl = el('div', { class: 'qibla-guidance' }, [guideMain, guideSub]);
 
   async function useCurrentLocation(btn) {
     btn.disabled = true;
@@ -303,12 +315,13 @@ export function renderQibla(ctx, root) {
     rose.style.transform = `rotate(${-smoothedHeading}deg)`;
     placeArrow(smoothedHeading);
     const diff = headingDifference(bearing, smoothedHeading);
-    headingEl.hidden = false;
-    headingEl.textContent =
-      `زاوية القبلة ${bearing.toFixed(1)}° • اتجاه الهاتف ${smoothedHeading.toFixed(0)}° • ` +
-      (Math.abs(diff) <= 5
-        ? 'أنت تواجه القبلة الآن ✓'
-        : `أدر ${Math.abs(diff).toFixed(0)}° ${diff > 0 ? 'يمينًا' : 'يسارًا'}`);
+    const aligned = Math.abs(diff) <= 5;
+    headingEl.classList.toggle('is-aligned', aligned);
+    guideMain.textContent = aligned
+      ? 'أنت تواجه القبلة الآن ✓'
+      : `أدر ${diff > 0 ? 'يمينًا' : 'يسارًا'} ${Math.abs(diff).toFixed(0)}°`;
+    guideSub.textContent =
+      `زاوية القبلة ${bearing.toFixed(1)}° • اتجاه الهاتف ${smoothedHeading.toFixed(0)}°`;
   }
 
   async function enableCompass() {
@@ -348,15 +361,23 @@ export function renderQibla(ctx, root) {
     el('h1', { class: 'view-title', text: 'القبلة' }),
     el('p', { class: 'view-sub', text: placeLabel(city) }),
     el('div', { class: 'compass-wrap' }, [
-      el('div', {
-        class: 'compass', role: 'img',
-        'aria-label': `بوصلة القبلة. زاوية القبلة ${bearing.toFixed(1)} درجة من الشمال من ${placeLabel(city)}`,
-      }, [rose, el('div', { class: 'needle', 'aria-hidden': 'true' }), arrow, el('div', { class: 'center-dot', 'aria-hidden': 'true' })]),
-      sourceEl,
-      headingEl,
+      el('section', { class: 'qibla-panel' }, [
+        el('div', {
+          class: 'compass', role: 'img',
+          'aria-label': `بوصلة القبلة. زاوية القبلة ${bearing.toFixed(1)} درجة من الشمال من ${placeLabel(city)}`,
+        }, [
+          rose,
+          needle,
+          arrow,
+          el('div', { class: 'center-dot', 'aria-hidden': 'true' }),
+          el('div', { class: 'compass-notch', 'aria-hidden': 'true' }),
+        ]),
+        headingEl,
+        sourceEl,
+      ]),
       status,
       el('button', {
-        class: 'btn', type: 'button', text: '📍 استخدم موقعي الحالي',
+        class: 'btn btn-gold', type: 'button', text: '📍 استخدم موقعي الحالي',
         onclick: (event) => useCurrentLocation(event.currentTarget),
       }),
       el('p', {
@@ -384,7 +405,11 @@ export function renderCitySettings(ctx, root) {
 
   const countrySelect = el('select', { class: 'input', id: 'country-select', 'aria-label': 'اختيار الدولة' },
     COUNTRIES.map((c) => el('option', { value: c.code, text: c.name })));
-  countrySelect.value = settings.city.countryCode || currentPreset?.countryCode || 'SA';
+  const initialCountry = settings.city.countryCode || currentPreset?.countryCode || 'SA';
+  // A geolocated country may not be in the preset list; assigning it would
+  // blank the select and show zero cities.
+  countrySelect.value = COUNTRIES.some((c) => c.code === initialCountry)
+    ? initialCountry : 'SA';
 
   const searchInput = el('input', {
     class: 'input', type: 'search', placeholder: 'ابحث عن مدينة أو دولة…',
@@ -394,9 +419,10 @@ export function renderCitySettings(ctx, root) {
   const cityHint = el('p', { class: 'hint small muted', role: 'status' });
 
   function drawCities() {
-    const query = searchInput.value.trim();
+    const query = normalizeArabic(searchInput.value.trim());
     const matches = query
-      ? CITIES.filter((c) => c.name.includes(query) || c.country.includes(query))
+      ? CITIES.filter((c) => normalizeArabic(c.name).includes(query) ||
+          normalizeArabic(c.country).includes(query))
       : CITIES.filter((c) => c.countryCode === countrySelect.value);
     citySelect.replaceChildren(...matches.map((c) =>
       el('option', { value: c.id, text: query ? `${c.name} — ${c.country}` : c.name })));
@@ -503,8 +529,8 @@ export function renderCitySettings(ctx, root) {
       el('button', {
         class: 'btn btn-block', type: 'button', text: 'اعتماد الإدخال اليدوي',
         onclick: () => {
-          const lat = Number(latInput.value);
-          const lon = Number(lonInput.value);
+          const lat = latInput.value.trim() === '' ? NaN : Number(latInput.value);
+          const lon = lonInput.value.trim() === '' ? NaN : Number(lonInput.value);
           const tz = tzInput.value.trim();
           if (!Number.isFinite(lat) || lat < -90 || lat > 90) { toast('خط العرض غير صالح'); return; }
           if (!Number.isFinite(lon) || lon < -180 || lon > 180) { toast('خط الطول غير صالح'); return; }
@@ -541,6 +567,7 @@ export function renderPrayerSettings(ctx, root) {
   methodSelect.addEventListener('change', () => {
     store.update((s) => { s.settings.method = methodSelect.value; });
     toast('تم تحديث طريقة الحساب');
+    ctx.rerender(); // refresh method-specific hints (e.g. Ramadan Isha)
   });
 
   const madhabSeg = el('div', { class: 'seg', role: 'group', 'aria-label': 'مذهب حساب العصر' },

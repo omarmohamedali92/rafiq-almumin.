@@ -17,6 +17,20 @@ export function headingDifference(bearing, heading) {
   return ((bearing - heading + 540) % 360) - 180;
 }
 
+// Where the Kaaba marker sits on the qibla dial for a given phone heading,
+// as percentages of the dial, plus the needle rotation that points from the
+// dial center to that marker. The angle is the signed smallest turn, so it
+// wraps cleanly across 0/360 (bearing 10 with heading 350 is +20, not -340).
+export function qiblaMarkerPosition(bearing, heading, radius = 38) {
+  const angle = headingDifference(bearing, heading);
+  const rad = (angle * Math.PI) / 180;
+  return {
+    angle,
+    left: 50 + radius * Math.sin(rad),
+    top: 50 - radius * Math.cos(rad),
+  };
+}
+
 // Circular exponential smoothing: stable around 0/360 without the lag of a
 // long moving average. `factor` is the weight of the newest reading.
 export function smoothHeading(previous, next, factor = 0.25) {
@@ -130,13 +144,14 @@ export async function resolveCurrentPlace({
   onCoordinates?.({ lat, lon, accuracy });
 
   let place = null;
+  const controller = new AbortController();
+  // The timeout must cover reading the body too, not just the headers,
+  // or a stalled response leaves the location button hanging forever.
+  const timer = setTimeout(() => controller.abort(), 6000);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
     const url = 'https://api.bigdatacloud.net/data/reverse-geocode-client' +
       `?latitude=${lat}&longitude=${lon}&localityLanguage=ar`;
     const response = await fetchFn(url, { signal: controller.signal });
-    clearTimeout(timer);
     if (response.ok) {
       const data = await response.json();
       const name = data.city || data.locality || data.principalSubdivision;
@@ -151,13 +166,17 @@ export async function resolveCurrentPlace({
     }
   } catch {
     place = null; // offline / timeout / service error -> fallback below
+  } finally {
+    clearTimeout(timer);
   }
 
   if (place) {
     return {
       city: { ...place, lat, lon, tz, approximate: false, accuracy },
       source: 'geolocation',
-      method: suggestedMethodForCountry(place.countryCode),
+      // Unlisted country: neutral default instead of silently keeping a
+      // previous country's method (e.g. UmmAlQura's Maghrib+90 Isha).
+      method: suggestedMethodForCountry(place.countryCode) || 'MuslimWorldLeague',
       accuracy,
     };
   }

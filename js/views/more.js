@@ -2,7 +2,7 @@ import { el, toast, confirmSheet } from '../ui.js';
 import { dateKeyInTz, hijriParts, formatGregorianAr, parseDateKey } from '../time.js';
 import { field, switchInput } from './prayer.js';
 
-export const APP_VERSION = '1.3.2';
+export const APP_VERSION = '1.3.5';
 
 export function renderMore(ctx, root) {
   const { store, go } = ctx;
@@ -16,7 +16,7 @@ export function renderMore(ctx, root) {
     ['⏰', 'المنبهات العادية', `${store.state.alarms.filter((a) => a.enabled).length} مفعّل`, '#/alarms'],
     ['🕌', 'طريقة حساب المواقيت', '', '#/settings/prayer'],
     ['🎨', 'المظهر وحجم الخط', '', '#/settings/appearance'],
-    ['📲', 'طريقة التثبيت على iPhone', '', '#/install'],
+    ['📲', 'طريقة التثبيت على الموبايل', '', '#/install'],
     ['💾', 'تصدير واستيراد البيانات', 'JSON', '#/data'],
     ['📚', 'المصادر والتراخيص', '', '#/sources'],
   ];
@@ -163,20 +163,39 @@ export function renderInstall(ctx, root) {
   const standalone =
     window.matchMedia('(display-mode: standalone)').matches ||
     window.navigator.standalone === true;
+  const steps = (items) => el('ol', { style: 'margin:0;padding-inline-start:22px;line-height:2' },
+    items.map((text) => el('li', { text })));
   root.append(
-    el('h1', { class: 'view-title', text: 'التثبيت على iPhone' }),
+    el('h1', { class: 'view-title', text: 'التثبيت على الموبايل' }),
     standalone
       ? el('div', { class: 'card' }, [
           el('p', { style: 'font-weight:700;margin:0', text: '✓ التطبيق يعمل الآن كتطبيق مثبّت' }),
           el('p', { class: 'small muted', text: 'يمكنك فتحه من الشاشة الرئيسية مباشرة. التحديثات تصل عند فتحه مع وجود اتصال.' }),
         ])
-      : el('div', { class: 'card' }, [
-          el('ol', { style: 'margin:0;padding-inline-start:22px;line-height:2' }, [
-            el('li', { text: 'افتح هذا الموقع في متصفح Safari على الآيفون.' }),
-            el('li', { text: 'اضغط زر «مشاركة» أسفل الشاشة.' }),
-            el('li', { text: 'اختر «إضافة إلى الشاشة الرئيسية».' }),
-            el('li', { text: 'فعّل «فتح كتطبيق ويب» إن ظهر الخيار، ثم اضغط «إضافة».' }),
-            el('li', { text: 'افتح «رفيق المؤمن» من الشاشة الرئيسية، ونزّل نص القرآن مرة واحدة للعمل دون اتصال.' }),
+      : el('div', {}, [
+          el('section', { class: 'card' }, [
+            el('h2', { class: 'section-title', style: 'margin-top:0', text: 'على الآيفون' }),
+            steps([
+              'افتح رابط التطبيق في متصفح Safari. لو فتح الرابط داخل واتساب، انسخه والصقه في Safari أولًا.',
+              'اضغط زر «مشاركة» أسفل الشاشة.',
+              'اختر «إضافة إلى الشاشة الرئيسية».',
+              'فعّل «فتح كتطبيق ويب» إن ظهر الخيار، ثم اضغط «إضافة».',
+            ]),
+          ]),
+          el('section', { class: 'card' }, [
+            el('h2', { class: 'section-title', style: 'margin-top:0', text: 'على الأندرويد' }),
+            steps([
+              'افتح رابط التطبيق في متصفح Chrome. لو ظهرت رسالة «تثبيت التطبيق» اضغطها وخلاص.',
+              'لو لم تظهر، اضغط قائمة النقاط الثلاث ⋮ أعلى الشاشة.',
+              'اختر «تثبيت التطبيق»، أو «إضافة إلى الشاشة الرئيسية» إن ظهرت بدلًا منها.',
+              'أكّد التثبيت، وستجد أيقونة «رفيق المؤمن» على الشاشة الرئيسية.',
+            ]),
+          ]),
+          el('div', { class: 'card' }, [
+            el('p', {
+              style: 'margin:0',
+              text: 'بعد التثبيت افتح «رفيق المؤمن» من الشاشة الرئيسية مرة واحدة وأنت متصل بالإنترنت، واضبط مدينتك، ونزّل نص القرآن مرة واحدة للعمل دون اتصال.',
+            }),
           ]),
         ]),
     el('section', { class: 'card' }, [

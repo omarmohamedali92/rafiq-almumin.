@@ -425,10 +425,10 @@ export function sanitize(state) {
         if (!cityValue.method) cityValue.method = preset.method;
       }
     }
-    if (typeof cityValue.country === 'string') cityValue.country = cityValue.country.slice(0, 60);
-    if (typeof cityValue.countryCode === 'string') {
-      cityValue.countryCode = cityValue.countryCode.toUpperCase().slice(0, 2);
-    }
+    cityValue.country = typeof cityValue.country === 'string'
+      ? cityValue.country.slice(0, 60) : '';
+    cityValue.countryCode = typeof cityValue.countryCode === 'string'
+      ? cityValue.countryCode.toUpperCase().slice(0, 2) : '';
     if (cityValue.method && !METHODS.includes(cityValue.method)) delete cityValue.method;
   }
   s.settings.alarmVolume = clampNumber(s.settings.alarmVolume, 0.2, 1.5, 1);
@@ -440,9 +440,18 @@ export function sanitize(state) {
   s.tasbih.count = Math.max(0, Math.round(clampNumber(s.tasbih.count, 0, 1e9, 0)));
   s.tasbih.total = Math.max(0, Math.round(clampNumber(s.tasbih.total, 0, 1e12, 0)));
   s.tasbih.target = Math.round(clampNumber(s.tasbih.target, 1, 100000, 33));
+  s.tasbih.label = typeof s.tasbih.label === 'string' && s.tasbih.label.trim()
+    ? s.tasbih.label.slice(0, 60) : d.tasbih.label;
+  // Normalize counter buckets: an array bucket/items would silently lose
+  // named counts on JSON.stringify after an import.
+  for (const [catId, bucket] of Object.entries(s.adhkar.counts)) {
+    if (!isPlainObject(bucket)) { delete s.adhkar.counts[catId]; continue; }
+    if (!isPlainObject(bucket.items)) bucket.items = {};
+    if (bucket.date !== null && typeof bucket.date !== 'string') bucket.date = null;
+  }
   if (!isPlainObject(s.quran.read)) s.quran.read = {};
   s.quran.read = Object.fromEntries(Object.entries(s.quran.read).filter(
-    ([k, v]) => /^\d+$/.test(k) && Number(k) >= 1 && Number(k) <= 6236 &&
+    ([k, v]) => /^\d+$/.test(k) && Number(k) >= 0 && Number(k) < 6236 &&
       typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v),
   ));
   const validRef = (r) => isPlainObject(r) &&
@@ -450,9 +459,19 @@ export function sanitize(state) {
     Number.isInteger(r.ayah) && r.ayah >= 1 && r.ayah <= 286;
   s.quran.lastRead = validRef(s.quran.lastRead)
     ? { surah: s.quran.lastRead.surah, ayah: s.quran.lastRead.ayah } : null;
+  const seenBookmarks = new Set();
   s.quran.bookmarks = (Array.isArray(s.quran.bookmarks) ? s.quran.bookmarks : [])
     .filter(validRef)
-    .map((b) => ({ surah: b.surah, ayah: b.ayah, at: Number.isFinite(b.at) ? b.at : 0 }));
+    .filter((b) => {
+      const key = `${b.surah}:${b.ayah}`;
+      if (seenBookmarks.has(key)) return false;
+      seenBookmarks.add(key);
+      return true;
+    })
+    .map((b) => ({
+      surah: b.surah, ayah: b.ayah,
+      at: Number.isFinite(b.at) || typeof b.at === 'string' ? b.at : 0,
+    }));
   s.quran.khatmah = isPlainObject(s.quran.khatmah) &&
       typeof s.quran.khatmah.startDate === 'string' &&
       /^\d{4}-\d{2}-\d{2}$/.test(s.quran.khatmah.startDate) &&
@@ -490,21 +509,32 @@ export class Store {
   }
 
   load() {
+    let raw = null;
     try {
-      const raw = this.storage?.getItem(STORAGE_KEY);
+      raw = this.storage?.getItem(STORAGE_KEY);
       return raw ? migrate(JSON.parse(raw)) : defaultState();
     } catch {
+      // Preserve the unparseable copy instead of letting the next save
+      // silently overwrite whatever might still be recoverable.
+      try {
+        if (raw) this.storage?.setItem(`${STORAGE_KEY}:corrupt-backup`, raw);
+      } catch { /* storage blocked entirely */ }
       return defaultState();
     }
   }
 
   save() {
+    let saved = true;
     try {
       this.storage?.setItem(STORAGE_KEY, JSON.stringify(this.state));
     } catch {
-      // Storage full/blocked: keep running in-memory; UI surfaces export option.
+      saved = false;
+      // Storage full/blocked: keep running in-memory, but tell the UI so
+      // the user is not left believing changes were persisted.
+      this.onSaveError?.();
     }
     for (const fn of this.listeners) fn(this.state);
+    return saved;
   }
 
   update(mutator) {
@@ -526,6 +556,9 @@ export class Store {
   }
 
   importJSON(text) {
+    if (typeof text !== 'string' || text.length > 5 * 1024 * 1024) {
+      throw new Error('الملف كبير جدًا ليكون نسخة احتياطية صالحة.');
+    }
     let parsed;
     try {
       parsed = JSON.parse(text);
@@ -533,11 +566,9 @@ export class Store {
       throw new Error('الملف ليس JSON صالحًا.');
     }
     const candidate = isPlainObject(parsed) && isPlainObject(parsed.state) ? parsed.state : parsed;
-    if (!isPlainObject(candidate) || !isPlainObject(candidate.settings)) {
+    if (!isPlainObject(candidate) || !isPlainObject(candidate.settings) ||
+        (parsed?.app !== 'zad-al-yawm' && !Number.isFinite(Number(candidate.version)))) {
       throw new Error('الملف لا يحتوي على بيانات «رفيق المؤمن» صالحة.');
-    }
-    if (text.length > 5 * 1024 * 1024) {
-      throw new Error('الملف كبير جدًا ليكون نسخة احتياطية صالحة.');
     }
     if (isPlainObject(parsed) && parsed.app && parsed.app !== 'zad-al-yawm') {
       throw new Error('هذا الملف ليس نسخة احتياطية من «رفيق المؤمن».');

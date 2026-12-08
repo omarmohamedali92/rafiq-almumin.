@@ -1,7 +1,7 @@
 import { Store } from './store.js';
 import { createPrayerEngine, COUNTDOWN_PRAYERS } from './prayer.js';
 import { dateKeyInTz, msUntilMidnightInTz, formatTimeInTz, addDaysToKey } from './time.js';
-import { dueAlarmOccurrence, snoozeTime, ALARM_TONES } from './alarms.js';
+import { dueAlarmOccurrence, nextAlarmOccurrence, snoozeTime, ALARM_TONES } from './alarms.js';
 import { TonePlayer } from './tones.js';
 import { el, toast, openSheet } from './ui.js';
 import { renderToday } from './views/today.js';
@@ -20,6 +20,12 @@ import {
 
 window.__zadBooted = true;
 const store = new Store();
+let lastSaveErrorToast = 0;
+store.onSaveError = () => {
+  if (Date.now() - lastSaveErrorToast < 30000) return;
+  lastSaveErrorToast = Date.now();
+  toast('تعذّر حفظ البيانات على الجهاز (التخزين ممتلئ أو محظور). صدّر نسخة احتياطية من «المزيد».');
+};
 const engine = createPrayerEngine(window.adhan);
 
 const TABS = [
@@ -37,7 +43,8 @@ let cleanups = [];
 let currentRoute = '';
 
 const adhanAudio = new Audio('assets/adhan.mp3');
-adhanAudio.preload = 'none';
+adhanAudio.preload = 'auto';
+let adhanPrimed = false;
 let swRegistration = null;
 let alarmSoundCapTimer = null;
 
@@ -91,7 +98,56 @@ const tonePlayer = new TonePlayer({
     if (playing) registerAudioSource('tone', 'نغمة المنبه', () => tonePlayer.stop());
     else unregisterAudioSource('tone');
   },
+  onFailure: () => {
+    // Autoplay was blocked and even the generated fallback could not
+    // start (no user gesture unlocked audio yet). The ringing sheet's
+    // «تشغيل الصوت الآن» button is a gesture, so tapping it will ring.
+    toast('تعذّر تشغيل صوت المنبه تلقائيًا — اضغط «تشغيل الصوت الآن»');
+    vibrateDevice(true);
+  },
 });
+
+// iPhone Safari/PWA only allows sound from an element/context that was
+// played during a user gesture; an alarm firing later is not a gesture.
+// Prime (muted) on gestures so the later ring is allowed. See tones.js.
+async function primeAdhanAudio() {
+  if (adhanPrimed || !adhanAudio.paused) return;
+  try {
+    adhanAudio.muted = true;
+    adhanAudio.volume = 0;
+    await adhanAudio.play();
+    adhanAudio.pause();
+    adhanAudio.currentTime = 0;
+    adhanPrimed = true;
+  } catch { /* will retry on the next gesture */ } finally {
+    adhanAudio.muted = false;
+  }
+}
+
+function nextEnabledAlarm() {
+  const now = new Date();
+  let best = null;
+  for (const alarm of store.state.alarms) {
+    const at = nextAlarmOccurrence(alarm, now);
+    if (at && (!best || at < best.at)) best = { alarm, at };
+  }
+  return best;
+}
+
+function primeAlarmAudio(toneId) {
+  if (toneId === 'adhan') { primeAdhanAudio(); return; }
+  if (toneId) tonePlayer.prime(toneId);
+}
+
+function unlockAudioFromGesture() {
+  if (activeAudioSources.size) return; // never disturb playing audio
+  const next = nextEnabledAlarm();
+  if (next) primeAlarmAudio(next.alarm.tone);
+  const alerts = store.state.settings.alerts;
+  if (alerts?.enabled && alerts.sound) primeAdhanAudio();
+}
+window.addEventListener('pointerdown', unlockAudioFromGesture, { passive: true });
+window.addEventListener('keydown', unlockAudioFromGesture);
 for (const eventName of ['play', 'playing']) {
   adhanAudio.addEventListener(eventName, () =>
     registerAudioSource('adhan', 'الأذان', () => ctx.stopAdhan()));
@@ -123,14 +179,25 @@ const ctx = {
   registerAudioSource,
   unregisterAudioSource,
   stopAllAudio,
-  playAdhan(manual = false) {
+  playAdhan(manual = false, fallback = false) {
+    adhanAudio.muted = false;
     adhanAudio.volume = Math.min(1, store.state.settings.alarmVolume || 1);
     adhanAudio.currentTime = 0;
     adhanAudio.play().then(
-      () => { if (manual) toast('يُشغَّل صوت الأذان للتجربة'); },
-      () => toast('تعذّر تشغيل الصوت. تفاعل مع الصفحة أولًا ثم أعد المحاولة.'),
+      () => {
+        adhanPrimed = true;
+        if (manual) toast('يُشغَّل صوت الأذان للتجربة');
+      },
+      () => {
+        if (fallback) {
+          tonePlayer.playFallback({ volume: store.state.settings.alarmVolume });
+        } else {
+          toast('تعذّر تشغيل الصوت. تفاعل مع الصفحة أولًا ثم أعد المحاولة.');
+        }
+      },
     );
   },
+  primeAlarmAudio,
   stopAdhan() {
     adhanAudio.pause();
     adhanAudio.currentTime = 0;
@@ -281,6 +348,9 @@ document.addEventListener('visibilitychange', () => {
     scheduleMidnight();
     checkPrayerAlert();
     checkOrdinaryAlarms();
+    scheduleNextAlarmCheck();
+    // A resumed (not reopened) PWA should still pick up new releases.
+    swRegistration?.update?.().catch(() => {});
   }
 });
 
@@ -346,7 +416,7 @@ function firePrayerAlert(prayer, minutesBefore, isTest = false) {
       }),
     ]),
   ]);
-  if (alerts.sound) ctx.playAdhan();
+  if (alerts.sound) ctx.playAdhan(false, true);
   if (!isTest) render(true);
 }
 
@@ -386,17 +456,27 @@ function fireOrdinaryAlarm(alarm, due) {
   vibrateDevice(true);
 
   // Ring the chosen tone repeatedly until stop/snooze (capped at 5 minutes
-  // so a forgotten alarm does not sound forever).
-  stopAllAlarmSound();
-  if (alarm.tone === 'adhan') {
-    adhanAudio.loop = true;
-    adhanAudio.volume = Math.min(1, store.state.settings.alarmVolume || 1);
-    adhanAudio.currentTime = 0;
-    adhanAudio.play().catch(() => toast('تعذّر تشغيل صوت الأذان'));
-  } else {
-    tonePlayer.play(alarm.tone, { loop: true, volume: store.state.settings.alarmVolume });
-  }
-  alarmSoundCapTimer = setTimeout(stopAllAlarmSound, 5 * 60 * 1000);
+  // so a forgotten alarm does not sound forever). If the file cannot play
+  // (autoplay block, load failure), TonePlayer retries and falls back to
+  // a generated beep; the sheet button below re-rings from a user tap.
+  const startAlarmSound = () => {
+    stopAllAlarmSound();
+    const volume = store.state.settings.alarmVolume;
+    if (alarm.tone === 'adhan') {
+      adhanAudio.loop = true;
+      adhanAudio.muted = false;
+      adhanAudio.volume = Math.min(1, volume || 1);
+      adhanAudio.currentTime = 0;
+      adhanAudio.play().then(
+        () => { adhanPrimed = true; },
+        () => tonePlayer.playFallback({ loop: true, volume }),
+      );
+    } else if (!tonePlayer.play(alarm.tone, { loop: true, volume })) {
+      tonePlayer.playFallback({ loop: true, volume });
+    }
+    alarmSoundCapTimer = setTimeout(stopAllAlarmSound, 5 * 60 * 1000);
+  };
+  startAlarmSound();
 
   let finished = false;
   const finish = (snoozeMinutes) => {
@@ -438,6 +518,12 @@ function fireOrdinaryAlarm(alarm, due) {
     ]),
     el('div', { class: 'btn-row mt' }, [
       el('button', {
+        class: 'btn btn-secondary', type: 'button', text: '🔊 تشغيل الصوت الآن',
+        onclick: () => startAlarmSound(),
+      }),
+    ]),
+    el('div', { class: 'btn-row mt' }, [
+      el('button', {
         class: 'btn btn-secondary', type: 'button', text: 'غفوة 5 دقائق',
         onclick: () => finish(5),
       }),
@@ -468,6 +554,24 @@ function checkOrdinaryAlarms() {
 }
 
 setInterval(() => { checkPrayerAlert(); checkOrdinaryAlarms(); }, 15000);
+
+// A dedicated timer for the next ordinary alarm so it rings on time while
+// the app is open (the 15s interval alone can ring up to 15s late, and
+// background timers may be throttled — hence both, plus the due window).
+let nextAlarmTimer = null;
+function scheduleNextAlarmCheck() {
+  clearTimeout(nextAlarmTimer);
+  const next = nextEnabledAlarm();
+  if (!next) return;
+  if (next.alarm.tone !== 'adhan') tonePlayer.preload(next.alarm.tone);
+  const delay = next.at.getTime() - Date.now() + 250;
+  nextAlarmTimer = setTimeout(() => {
+    checkOrdinaryAlarms();
+    scheduleNextAlarmCheck();
+  }, Math.max(250, Math.min(delay, 5 * 60 * 1000)));
+}
+store.subscribe(scheduleNextAlarmCheck);
+scheduleNextAlarmCheck();
 setInterval(updateHeader, 30000);
 
 // Service worker: silent updates only. A new version activates in the

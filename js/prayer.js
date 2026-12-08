@@ -40,6 +40,10 @@ export function createPrayerEngine(adhan) {
     const factory = (settings.method !== 'Other' && adhan.CalculationMethod[settings.method]) || adhan.CalculationMethod.MuslimWorldLeague;
     const params = factory();
     params.madhab = settings.madhab === 'hanafi' ? adhan.Madhab.Hanafi : adhan.Madhab.Shafi;
+    // Without this, polar day/night yields Invalid Dates and crashes views.
+    if (adhan.PolarCircleResolution?.AqrabYaum) {
+      params.polarCircleResolution = adhan.PolarCircleResolution.AqrabYaum;
+    }
     params.adjustments = { ...settings.adjustments };
     return params;
   }
@@ -67,7 +71,9 @@ export function createPrayerEngine(adhan) {
       const key = addDaysToKey(todayKey, offset);
       const times = timesForDate(settings, key);
       for (const { id, name } of COUNTDOWN_PRAYERS) {
-        out.push({ id, name, at: times[id], dateKey: key });
+        if (Number.isFinite(times[id]?.getTime())) {
+          out.push({ id, name, at: times[id], dateKey: key });
+        }
       }
     }
     return out.sort((a, b) => a.at - b.at);

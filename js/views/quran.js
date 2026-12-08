@@ -3,6 +3,7 @@ import {
   loadQuranMeta, getStoredQuran, downloadQuran, deleteStoredQuran,
   searchQuran, globalIndex, markRead, unmarkRead, readOnDate,
   khatmahProgress, ayahAudioUrl, RECITERS, QURAN_SOURCE,
+  BASMALA_TEXT, displayAyahText,
 } from '../quran.js';
 import { dateKeyInTz } from '../time.js';
 import { field } from './prayer.js';
@@ -331,6 +332,23 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
   root.append(
     el('div', { class: 'surah-head', text: surah.name }),
     el('p', { class: 'center small muted', text: `${surah.ayahs} آية • ${surah.revelation === 'Meccan' ? 'مكية' : 'مدنية'}` }),
+    // Both surah-navigation buttons stay visible at the top, so moving to
+    // the next/previous surah (especially after a short one) never needs
+    // opening «الأدوات» first. Disabled at the first/last surah.
+    el('nav', { class: 'surah-nav', 'aria-label': 'التنقل بين السور' }, [
+      el('button', {
+        class: 'btn btn-secondary surah-nav-btn', type: 'button', text: 'السورة السابقة',
+        disabled: surahNumber <= 1,
+        'aria-label': surahNumber > 1 ? `السورة السابقة: ${meta.surahs[surahNumber - 2].name}` : 'السورة السابقة',
+        onclick: () => go(`#/quran/read/${surahNumber - 1}/1`),
+      }),
+      el('button', {
+        class: 'btn btn-secondary surah-nav-btn', type: 'button', text: 'السورة التالية',
+        disabled: surahNumber >= 114,
+        'aria-label': surahNumber < 114 ? `السورة التالية: ${meta.surahs[surahNumber].name}` : 'السورة التالية',
+        onclick: () => go(`#/quran/read/${surahNumber + 1}/1`),
+      }),
+    ]),
   );
 
   if (!stored) {
@@ -361,6 +379,14 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
     style: `font-size:${store.state.settings.quranFontSize}px`,
     'aria-label': `نص ${surah.name}`,
   });
+  // Basmala as its own centered, unnumbered heading above ayah 1 — never
+  // part of ayah 1's selectable/highlighted text. Absent for Al-Fatiha
+  // (it is ayah 1 there) and At-Tawbah (no basmala).
+  const basmala = stored.basmalaBySurah?.get(surahNumber) ??
+    (surahNumber !== 1 && surahNumber !== 9 ? BASMALA_TEXT : null);
+  if (basmala) {
+    textWrap.append(el('div', { class: 'basmala', text: basmala, 'aria-label': 'البسملة' }));
+  }
   const ayahNodes = new Map();
   for (const ayah of ayahs) {
     const node = el('span', {
@@ -368,7 +394,7 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
       'aria-label': `آية ${ayah.a}`,
       dataset: { ayah: String(ayah.a) },
     }, [
-      document.createTextNode(`${ayah.t} `),
+      document.createTextNode(`${displayAyahText(surahNumber, ayah.a, ayah.t)} `),
       el('span', { class: 'ayah-num', text: `﴿${ayah.a}﴾ ` }),
     ]);
     const select = () => selectAyah(ayah.a, false);
@@ -416,8 +442,10 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
     audio.src = ayahAudioUrl(reciter, surahNumber, num);
     status.textContent = `جارٍ تشغيل الآية ${num}…`;
     ctx.registerAudioSource?.('quran', 'تلاوة القرآن', stopRecitation);
-    audio.play().catch(() => {
+    audio.play().catch((err) => {
+      if (err?.name === 'AbortError') return; // user stopped it meanwhile
       ctx.unregisterAudioSource?.('quran');
+      playBtn.textContent = '▶ تلاوة الآية';
       status.textContent = navigator.onLine
         ? 'تعذّر تشغيل التلاوة من المصدر الآن. أعد المحاولة.'
         : 'التلاوة تحتاج إلى اتصال بالإنترنت (الصوت يُحمّل عند الطلب).';
@@ -478,7 +506,7 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
     const idx = globalIndex(meta, surahNumber, selected);
     store.update((s) => {
       if (s.quran.read[idx]) unmarkRead(s, idx);
-      else markRead(s, idx, todayKey);
+      else markRead(s, idx, dateKeyInTz(store.state.settings.city.tz));
     });
     drawSelection();
   });
@@ -500,7 +528,7 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
           let added = 0;
           store.update((s) => {
             for (let a = 1; a <= selected; a++) {
-              if (markRead(s, globalIndex(meta, surahNumber, a), todayKey)) added++;
+              if (markRead(s, globalIndex(meta, surahNumber, a), dateKeyInTz(store.state.settings.city.tz))) added++;
             }
           });
           toast(added ? `سُجّلت ${added} آية جديدة في ورد اليوم` : 'هذه الآيات مسجلة من قبل');
@@ -524,7 +552,7 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
         class: 'btn btn-ghost btn-small', type: 'button', text: 'مشاركة الآية',
         onclick: () => {
           const ayah = ayahs.find((a) => a.a === selected);
-          shareOrCopy(surah.name, `${ayah.t}\n(${surah.name}: ${selected})`);
+          shareOrCopy(surah.name, `${displayAyahText(surahNumber, selected, ayah.t)}\n(${surah.name}: ${selected})`);
         },
       }),
     ]),
@@ -534,20 +562,11 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
     ]),
     field('القارئ', reciterSelect),
     field('حجم الخط', fontRange),
+    // Prev/next surah live at the top of the reader; only the index stays here.
     el('div', { class: 'btn-row' }, [
-      el('button', {
-        class: 'btn btn-secondary', type: 'button', text: 'السورة السابقة',
-        disabled: surahNumber <= 1,
-        onclick: () => go(`#/quran/read/${surahNumber - 1}/1`),
-      }),
       el('button', {
         class: 'btn btn-secondary', type: 'button', text: 'فهرس السور',
         onclick: () => go('#/quran'),
-      }),
-      el('button', {
-        class: 'btn btn-secondary', type: 'button', text: 'السورة التالية',
-        disabled: surahNumber >= 114,
-        onclick: () => go(`#/quran/read/${surahNumber + 1}/1`),
       }),
     ]),
   ]);

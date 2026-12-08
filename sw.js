@@ -4,9 +4,9 @@
    successful visit. The full Quran text lives in
    IndexedDB (downloaded explicitly by the user); recitation audio is
    network-only on demand. Bump CACHE_VERSION on every release. */
-const CACHE_VERSION = 'zad-al-yawm-v16';
+const CACHE_VERSION = 'zad-al-yawm-v19';
 
-const PRECACHE = [
+const CORE_PRECACHE = [
   './',
   './index.html',
   './manifest.webmanifest',
@@ -35,6 +35,12 @@ const PRECACHE = [
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
   './icons/apple-touch-icon.png',
+];
+// Audio is ~2.6 MB: precaching it atomically with the shell meant one
+// failed file killed offline mode and updates entirely. It lives in its
+// own cache, populated best-effort and kept across app releases.
+const AUDIO_CACHE = 'zad-al-yawm-audio-v1';
+const AUDIO_PRECACHE = [
   './assets/adhan.mp3',
   './assets/tones/beep.mp3',
   './assets/tones/classic-clock.mp3',
@@ -56,18 +62,26 @@ const PRECACHE = [
 self.addEventListener('install', (event) => {
   // Activate silently as soon as the new version is cached; the app never
   // shows an update prompt and the next open simply uses the new version.
-  event.waitUntil(
-    caches.open(CACHE_VERSION)
-      .then((cache) => cache.addAll(PRECACHE))
-      .then(() => self.skipWaiting()),
-  );
+  event.waitUntil((async () => {
+    const core = await caches.open(CACHE_VERSION);
+    await core.addAll(CORE_PRECACHE);
+    const audio = await caches.open(AUDIO_CACHE);
+    await Promise.allSettled(AUDIO_PRECACHE.map(async (url) => {
+      if (!(await audio.match(url))) await audio.add(url);
+    }));
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
       .then((keys) => Promise.all(
-        keys.filter((k) => k !== CACHE_VERSION).map((k) => caches.delete(k)),
+        // Only our own old caches: Cache Storage is per-origin and
+        // GitHub Pages project sites share the *.github.io origin.
+        keys.filter((k) => k.startsWith('zad-al-yawm-') &&
+          k !== CACHE_VERSION && k !== AUDIO_CACHE)
+          .map((k) => caches.delete(k)),
       ))
       .then(() => self.clients.claim()),
   );
@@ -87,34 +101,44 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_VERSION).then((cache) => cache.put('./index.html', copy));
-          }
-          return response;
-        })
-        .catch(() => caches.match('./index.html')),
-    );
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_VERSION);
+      const cached = await cache.match('./index.html');
+      try {
+        // Network-first for fresh HTML, but never hang on a weak
+        // connection when a cached shell exists.
+        const response = await Promise.race([
+          fetch(request),
+          new Promise((_, reject) => setTimeout(
+            () => reject(new Error('navigation timeout')), cached ? 3000 : 15000)),
+        ]);
+        if (!response.ok && cached) return cached;
+        if (response.ok) cache.put('./index.html', response.clone());
+        return response;
+      } catch {
+        if (cached) return cached;
+        throw new Error('offline and no cached shell');
+      }
+    })());
     return;
   }
 
   // Same-origin assets: cache-first, then network and populate cache
   // (this also caches assets/adhan.mp3 after its first play).
-  event.respondWith(
-    caches.match(request).then((cached) => {
+  event.respondWith((async () => {
+    // Look only in our own caches (the origin may host other PWAs).
+    for (const name of [CACHE_VERSION, AUDIO_CACHE]) {
+      const cached = await (await caches.open(name)).match(request);
       if (cached) return cached;
-      return fetch(request).then((response) => {
-        if (response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE_VERSION).then((cache) => cache.put(request, copy));
-        }
-        return response;
-      });
-    }),
-  );
+    }
+    const response = await fetch(request);
+    if (response.ok) {
+      const copy = response.clone();
+      const target = url.pathname.includes('/assets/') ? AUDIO_CACHE : CACHE_VERSION;
+      caches.open(target).then((cache) => cache.put(request, copy)).catch(() => {});
+    }
+    return response;
+  })());
 });
 
 // Tapping a prayer/alarm notification focuses the app (or opens it).

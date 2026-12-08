@@ -58,6 +58,9 @@ export function renderAlarms(ctx, root) {
     const toneSelect = el('select', { class: 'input', 'aria-label': 'نغمة المنبه' },
       ALARM_TONES.map((t) => el('option', { value: t.id, text: t.name })));
     toneSelect.value = draft.tone;
+    // Changing the tone is a user gesture: prime/unlock its audio now so
+    // iPhone allows it to ring later without a tap.
+    toneSelect.addEventListener('change', () => ctx.primeAlarmAudio(toneSelect.value));
 
     formWrap.replaceChildren(el('section', { class: 'card' }, [
       el('h2', {
@@ -102,6 +105,9 @@ export function renderAlarms(ctx, root) {
               snoozeUntil: null,
               lastFiredKey: existing ? draft.lastFiredKey : null,
             });
+            // Saving is a user gesture: unlock/preload the tone audio now
+            // so the alarm can actually ring when its time comes.
+            ctx.primeAlarmAudio(toneSelect.value);
             toast('تم حفظ المنبه ✓');
             ctx.rerender();
           },
@@ -140,14 +146,14 @@ export function renderAlarms(ctx, root) {
     el('section', { class: 'card' }, [
       el('p', {
         class: 'small muted', style: 'margin:0',
-        text: 'يرن المنبه أثناء فتح التطبيق أو عمله في الخلفية، مع إشعار نظام إن منحت الإذن. نسخة الويب لا تضمن الرنين بعد إغلاق التطبيق تمامًا أو قفل الهاتف؛ ذلك يحتاج Web Push بخادم أو تطبيقًا أصليًا.',
+        text: 'يرن المنبه أثناء فتح التطبيق، وقد يرن في الخلفية مع إشعار نظام إن منحت الإذن. نسخة الويب لا تضمن الرنين بعد إغلاق التطبيق تمامًا أو قفل الهاتف؛ ذلك يحتاج Web Push بخادم أو تطبيقًا أصليًا. تأكد من رفع صوت الجهاز وإيقاف وضع الصامت، وجرّب «معاينة النغمة» مرة بعد حفظ المنبه.',
       }),
     ]),
     el('section', { class: 'card' }, [
       el('div', { class: 'field', style: 'margin:0' }, [
         el('label', {}, [volumeLabel]),
         volumeRange,
-        el('p', { class: 'hint', text: 'يؤثر في نغمات المنبهات ومعاينتها. جرّب نغمة قوية من نموذج المنبه بعد ضبط المستوى.' }),
+        el('p', { class: 'hint', text: 'يؤثر في نغمات المنبهات ومعاينتها. على آيفون قد يتحكم صوت الجهاز نفسه فعليًا، فارفع صوت الهاتف وتأكد أن وضع الصامت غير مفعّل.' }),
       ]),
     ]),
     formWrap,
@@ -184,6 +190,7 @@ export function renderAlarms(ctx, root) {
               const target = s.alarms.find((a) => a.id === alarm.id);
               if (target) { target.enabled = checked; if (!checked) target.snoozeUntil = null; }
             });
+            if (checked) ctx.primeAlarmAudio(alarm.tone);
             toast(checked ? 'تم تفعيل المنبه' : 'تم إلغاء المنبه');
             ctx.rerender();
           }, `تفعيل منبه ${alarm.time}`),

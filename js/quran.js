@@ -1,7 +1,10 @@
 // Quran text service: metadata is bundled; the full text is downloaded once
 // (with explicit status/size/retry in the UI) and kept in IndexedDB so it
-// works offline afterwards. Displayed text is stored exactly as received
-// from the source; normalization is applied only to the search index.
+// works offline afterwards. The source prefixes the basmala to ayah 1 of
+// most surahs; that prefix is separated here (see splitAyahBasmala) so the
+// reader can show it as an unnumbered heading. Normalization for matching
+// is applied only to comparisons and the search index, never to the
+// displayed ayah text itself.
 
 import { normalizeArabic } from './adhkar.js';
 
@@ -28,6 +31,52 @@ export function ayahAudioUrl(reciterId, surah, ayah) {
   const s = String(surah).padStart(3, '0');
   const a = String(ayah).padStart(3, '0');
   return `https://everyayah.com/data/${reciterId}/${s}${a}.mp3`;
+}
+
+// Canonical basmala heading, in the same Uthmani orthography the source
+// uses for the prefix it attaches to ayah 1.
+export const BASMALA_TEXT = 'بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ';
+const BASMALA_NORMALIZED_WORDS = ['بسم', 'الله', 'الرحمن', 'الرحيم'];
+
+// Split the basmala heading from an ayah's text.
+// - Al-Fatiha (1): the basmala IS ayah 1 — kept numbered, no heading.
+// - At-Tawbah (9): no basmala heading at all.
+// - Every other surah: ayah 1 gets an unnumbered basmala heading, and a
+//   basmala prefix the source attached to ayah 1 is removed from the ayah
+//   text. Matching is by normalized words, so Uthmani/imla'i spelling and
+//   diacritic variants all match, while a basmala occurring inside an ayah
+//   (e.g. An-Naml 27:30) or at the start of any ayah other than ayah 1 is
+//   left untouched.
+export function splitAyahBasmala(surah, ayah, text) {
+  if (typeof text !== 'string' || ayah !== 1 || surah === 1 || surah === 9) {
+    return { basmala: null, text };
+  }
+  const words = text.replace(/^[\uFEFF\u200B-\u200F]+/, '').trim().split(/\s+/).filter(Boolean);
+  const prefixMatches = words.length > BASMALA_NORMALIZED_WORDS.length &&
+    BASMALA_NORMALIZED_WORDS.every((word, i) => normalizeArabic(words[i]) === word);
+  if (!prefixMatches) {
+    // Source text without the prefix (or already cleaned): the heading is
+    // still shown, the ayah text is unchanged.
+    return { basmala: BASMALA_TEXT, text };
+  }
+  return {
+    basmala: words.slice(0, BASMALA_NORMALIZED_WORDS.length).join(' '),
+    text: words.slice(BASMALA_NORMALIZED_WORDS.length).join(' '),
+  };
+}
+
+// Ayah text as it should be displayed, searched, and shared.
+export function displayAyahText(surah, ayah, text) {
+  return splitAyahBasmala(surah, ayah, text).text;
+}
+
+// Strip prefixed basmalas from a whole downloaded/cached ayah list.
+// Idempotent, so it is safe on text cached by older versions.
+export function normalizeQuranAyahs(ayahs) {
+  return ayahs.map((ayah) => {
+    const text = displayAyahText(ayah.s, ayah.a, ayah.t);
+    return text === ayah.t ? ayah : { ...ayah, t: text };
+  });
 }
 
 let metaCache = null;
@@ -108,20 +157,30 @@ async function idbDelete(key) {
 const TEXT_KEY = 'text-v1';
 let textCache = null; // { edition, downloadedAt, bytes, ayahs: [{s,a,t}] , bySurah: Map }
 
-function indexText(record) {
+// Index a stored record for reading/search. Applies the basmala split in
+// memory, so text cached by older versions (basmala prefixed to ayah 1)
+// is corrected without a re-download and without touching the user's
+// read marks, bookmarks, or last-read position (kept in the app store).
+export function indexQuranText(record) {
   const bySurah = new Map();
-  for (const ayah of record.ayahs) {
+  const basmalaBySurah = new Map();
+  const ayahs = record.ayahs.map((ayah) => {
+    const parts = splitAyahBasmala(ayah.s, ayah.a, ayah.t);
+    if (parts.basmala) basmalaBySurah.set(ayah.s, parts.basmala);
+    return parts.text === ayah.t ? ayah : { ...ayah, t: parts.text };
+  });
+  for (const ayah of ayahs) {
     if (!bySurah.has(ayah.s)) bySurah.set(ayah.s, []);
     bySurah.get(ayah.s).push(ayah);
   }
-  return { ...record, bySurah };
+  return { ...record, ayahs, bySurah, basmalaBySurah };
 }
 
 export async function getStoredQuran() {
   if (textCache) return textCache;
   try {
     const record = await idbGet(TEXT_KEY);
-    if (record?.ayahs?.length === 6236) textCache = indexText(record);
+    if (record?.ayahs?.length === 6236) textCache = indexQuranText(record);
   } catch {
     textCache = null;
   }
@@ -187,7 +246,7 @@ export async function downloadQuran({ onProgress } = {}) {
   } catch {
     throw new Error('وصلت بيانات غير صالحة من المصدر. أعد المحاولة.');
   }
-  const ayahs = parseQuranPayload(payload, QURAN_SOURCE.adapter);
+  const ayahs = normalizeQuranAyahs(parseQuranPayload(payload, QURAN_SOURCE.adapter));
   const validText = ayahs.length === 6236 && ayahs.every(
     (a, i) => a.s >= 1 && a.s <= 114 && a.a >= 1 && typeof a.t === 'string' && a.t.trim() &&
       (i === 0 || a.s > ayahs[i - 1].s || (a.s === ayahs[i - 1].s && a.a === ayahs[i - 1].a + 1)),
@@ -202,7 +261,7 @@ export async function downloadQuran({ onProgress } = {}) {
     ayahs,
   };
   await idbPut(TEXT_KEY, record);
-  textCache = indexText(record);
+  textCache = indexQuranText(record);
   return textCache;
 }
 
@@ -213,7 +272,12 @@ export function searchQuran(stored, meta, query, limit = 60) {
   if (!searchIndex || searchIndex.source !== stored) {
     searchIndex = {
       source: stored,
-      entries: stored.ayahs.map((ayah) => ({ ...ayah, norm: normalizeArabic(ayah.t) })),
+      // displayAyahText again here so even a stored object that bypassed
+      // indexQuranText never searches/shows the prefixed basmala as ayah 1.
+      entries: stored.ayahs.map((ayah) => {
+        const text = displayAyahText(ayah.s, ayah.a, ayah.t);
+        return { ...ayah, t: text, norm: normalizeArabic(text) };
+      }),
     };
   }
   const results = [];

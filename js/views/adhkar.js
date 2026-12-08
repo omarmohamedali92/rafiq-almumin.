@@ -150,7 +150,7 @@ export function renderAdhkarCategory(ctx, root, categoryId, focusItemId = null) 
       el('button', {
         class: 'btn btn-danger btn-block', type: 'button', text: 'إعادة ضبط عدّادات هذا القسم',
         onclick: () => confirmSheet('إعادة الضبط', `سيتم تصفير عدّادات «${category.name}».`, 'إعادة ضبط', () => {
-          store.update((s) => resetCategory(s, category.id, todayKey));
+          store.update((s) => resetCategory(s, category.id, dateKeyInTz(store.state.settings.city.tz)));
           drawProgress();
           drawList();
           toast('تمت إعادة الضبط');
@@ -197,7 +197,7 @@ function dhikrCard(ctx, category, item, todayKey, onChange) {
   }
   counterBtn.addEventListener('click', () => {
     let next;
-    store.update((s) => { next = increment(s, category.id, item, todayKey); });
+    store.update((s) => { next = increment(s, category.id, item, dateKeyInTz(store.state.settings.city.tz)); });
     vibrate(next >= item.repeat ? [30, 60, 30] : 12);
     drawCount();
     onChange();
@@ -213,7 +213,7 @@ function dhikrCard(ctx, category, item, todayKey, onChange) {
         class: 'btn btn-secondary btn-small', type: 'button', text: '↩ تراجع',
         'aria-label': 'التراجع عن آخر ضغطة',
         onclick: () => {
-          store.update((s) => decrement(s, category.id, item, todayKey));
+          store.update((s) => decrement(s, category.id, item, dateKeyInTz(store.state.settings.city.tz)));
           drawCount();
           onChange();
         },
