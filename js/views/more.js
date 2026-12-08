@@ -2,7 +2,7 @@ import { el, toast, confirmSheet } from '../ui.js';
 import { dateKeyInTz, hijriParts, formatGregorianAr, parseDateKey } from '../time.js';
 import { field, switchInput } from './prayer.js';
 
-export const APP_VERSION = '1.3.0';
+export const APP_VERSION = '1.3.2';
 
 export function renderMore(ctx, root) {
   const { store, go } = ctx;
@@ -300,7 +300,7 @@ export const SOURCE_ENTRIES = [
   ],
   [
     'التعرف على المدينة من الموقع',
-    'عند ضغط «استخدم موقعي» فقط تُرسل إحداثياتك إلى خدمة BigDataCloud المجانية (reverse-geocode-client) للتعرف على اسم المدينة والدولة بالعربية. إن تعذّر الاتصال بها تُستخدم أقرب مدينة معروفة من قائمة التطبيق كبديل تقريبي، ويُوضَّح ذلك في الواجهة. قائمة الدول والمدن وإحداثياتها ومناطقها الزمنية وطرق الحساب المقترحة مُعدّة داخل التطبيق (js/store.js).',
+    'عند ضغط «استخدم موقعي» أو «استخدم موقعي الحالي» في صفحة القبلة فقط تُرسل إحداثياتك إلى خدمة BigDataCloud المجانية (reverse-geocode-client) للتعرف على اسم المدينة والدولة بالعربية. إن تعذّر الاتصال بها تُستخدم أقرب مدينة معروفة من قائمة التطبيق كبديل تقريبي، ويُوضَّح ذلك في الواجهة. قائمة الدول والمدن وإحداثياتها ومناطقها الزمنية وطرق الحساب المقترحة مُعدّة داخل التطبيق (js/store.js).',
     'https://www.bigdatacloud.com',
   ],
   [

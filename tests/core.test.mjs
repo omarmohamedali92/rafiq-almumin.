@@ -15,6 +15,10 @@ import {
   increment, decrement, categoryProgress, normalizeArabic, searchAdhkar,
 } from '../js/adhkar.js';
 import { TONE_FILES } from '../js/tones.js';
+import {
+  citySourceDescription, compassHeadingFromEvent, geolocationErrorMessage,
+  headingDifference, resolveCurrentPlace, smoothHeading,
+} from '../js/location.js';
 import { ALARM_TONES } from '../js/alarms.js';
 import {
   markRead, readOnDate, khatmahProgress, globalIndex, fromGlobalIndex, ayahAudioUrl,
@@ -77,6 +81,79 @@ test('qibla bearing matches independent formula', () => {
   }
   // Makkah itself: bearing is degenerate but must be a finite number.
   assert.ok(Number.isFinite(engine.qiblaBearing(21.4225, 39.8262)));
+});
+
+test('qibla bearings for known cities match the independent formula', () => {
+  const known = [
+    ['Riyadh', 24.7136, 46.6753, 243.80],
+    ['Cairo', 30.0444, 31.2357, 136.14],
+    ['Jeddah', 21.4858, 39.1925, 96.01],
+    ['Dubai', 25.2048, 55.2708, 258.23],
+    ['London', 51.5074, -0.1278, 118.99],
+  ];
+  for (const [name, lat, lon, expected] of known) {
+    assert.ok(Math.abs(engine.qiblaBearing(lat, lon) - expected) < 0.05, name);
+    assert.ok(Math.abs(qiblaBearingFormula(lat, lon) - expected) < 0.05, name);
+  }
+});
+
+test('compass heading handles iOS, Android absolute, screen rotation, smoothing', () => {
+  // iOS webkitCompassHeading is already clockwise from north.
+  assert.ok(Math.abs(compassHeadingFromEvent({ webkitCompassHeading: 243.8 }, 0) - 243.8) < 1e-9);
+  // Android absolute alpha runs counter-clockwise from north.
+  assert.ok(Math.abs(compassHeadingFromEvent({ absolute: true, alpha: 116.2 }, 0) - 243.8) < 1e-9);
+  // Non-absolute alpha has an arbitrary origin and must be ignored.
+  assert.equal(compassHeadingFromEvent({ absolute: false, alpha: 116.2 }, 0), null);
+  assert.equal(compassHeadingFromEvent({}, 0), null);
+  // Landscape screen orientations compensate the visible top of screen.
+  assert.equal(compassHeadingFromEvent({ webkitCompassHeading: 10 }, 90), 100);
+  assert.equal(compassHeadingFromEvent({ webkitCompassHeading: 10 }, 270), 280);
+  // Smoothing crosses 0/360 the short way and diff signs mean right/left.
+  assert.ok(Math.abs(smoothHeading(359, 1, 0.5) - 0) < 1e-9);
+  assert.equal(headingDifference(10, 350), 20);
+  assert.equal(headingDifference(350, 10), -20);
+});
+
+test('current place resolution uses actual coordinates and labels its source', async () => {
+  const geolocation = {
+    getCurrentPosition: (resolve) => resolve({
+      coords: { latitude: 30.04442, longitude: 31.23571, accuracy: 12 },
+    }),
+  };
+  const resolved = await resolveCurrentPlace({
+    geolocation,
+    fallbackTz: 'Asia/Riyadh',
+    fetchFn: async () => ({
+      ok: true,
+      json: async () => ({ city: 'القاهرة', countryName: 'مصر', countryCode: 'EG' }),
+    }),
+  });
+  assert.equal(resolved.source, 'geolocation');
+  assert.equal(resolved.city.lat, 30.0444);
+  assert.equal(resolved.city.lon, 31.2357);
+  assert.equal(resolved.method, 'Egyptian');
+  assert.match(citySourceDescription({ ...resolved.city, source: resolved.source }).text,
+    /موقعك الحالي/);
+
+  // Reverse-geocode failure keeps the real coordinates; only the name is
+  // the nearest known city, and the source text says so.
+  const fallback = await resolveCurrentPlace({
+    geolocation,
+    fallbackTz: 'Asia/Riyadh',
+    fetchFn: async () => { throw new Error('offline'); },
+  });
+  assert.equal(fallback.source, 'geolocation-nearest');
+  assert.equal(fallback.city.lat, 30.0444);
+  assert.match(citySourceDescription({ ...fallback.city, source: fallback.source }).text,
+    /أقرب مدينة معروفة/);
+
+  // A saved/default city is explicitly not presented as the current place.
+  const saved = citySourceDescription({ ...defaultState().settings.city });
+  assert.equal(saved.isCurrentLocation, false);
+  assert.match(saved.text, /مدينة محفوظة/);
+  assert.match(saved.text, /استخدم موقعي الحالي/);
+  assert.match(geolocationErrorMessage({ code: 1 }), /رفض إذن الموقع/);
+  assert.match(geolocationErrorMessage({ code: 3 }), /مهلة تحديد الموقع/);
 });
 
 test('month table covers every day', () => {
@@ -480,7 +557,32 @@ test('alarm tone list is 15 file tones plus adhan; version visible', async () =>
     readFile(new URL('../package.json', import.meta.url), 'utf8'),
   ]);
   const version = JSON.parse(pkg).version;
-  assert.equal(version, '1.3.0');
+  assert.equal(version, '1.3.2');
   assert.ok(more.includes(`APP_VERSION = '${version}'`));
   assert.ok(more.includes('الإصدار ${APP_VERSION}'));
+});
+
+test('quran reader bar is compact with collapsible tools and all controls kept', async () => {
+  const [view, css] = await Promise.all([
+    readFile(new URL('../js/views/quran.js', import.meta.url), 'utf8'),
+    readFile(new URL('../css/app.css', import.meta.url), 'utf8'),
+  ]);
+  // Collapsed by default, toggle exposes state to assistive tech.
+  assert.ok(view.includes('let readerToolsOpen = false;'));
+  assert.ok(view.includes("'aria-expanded': String(readerToolsOpen)"));
+  assert.ok(view.includes("'aria-controls': 'reader-tools'"));
+  assert.ok(view.includes("class: 'reader-tools', id: 'reader-tools', hidden: !readerToolsOpen"));
+  assert.ok(view.includes("class: 'reader-bar-main'"));
+  // Every pre-existing tool remains available inside the panel.
+  for (const label of [
+    'إيقاف الصوت', 'تعليم حتى هنا كمقروء', 'علامة مرجعية', 'مشاركة الآية',
+    'تلاوة متصلة للآيات التالية', "field('القارئ', reciterSelect)",
+    "field('حجم الخط', fontRange)", 'السورة السابقة', 'فهرس السور', 'السورة التالية',
+  ]) assert.ok(view.includes(label), label);
+  assert.ok(view.includes('markBtn'));
+  // Compact bar, bounded open panel, and end spacer clear of sticky/tab bars.
+  assert.ok(css.includes('.reader-tools-toggle { min-width: 96px; }'));
+  assert.ok(css.includes('max-height: 52dvh; overflow-y: auto;'));
+  assert.ok(css.includes('.quran-end-spacer'));
+  assert.ok(view.includes("class: 'quran-end-spacer'"));
 });

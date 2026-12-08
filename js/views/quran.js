@@ -7,6 +7,10 @@ import {
 import { dateKeyInTz } from '../time.js';
 import { field } from './prayer.js';
 
+// Kept for the whole SPA session so reopening a surah preserves the choice;
+// collapsed by default so the sticky bar never covers the Quran text.
+let readerToolsOpen = false;
+
 function formatBytes(bytes) {
   if (!bytes) return '—';
   return bytes > 1048576
@@ -377,8 +381,8 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
   }
   root.append(textWrap);
 
-  const status = el('p', { class: 'small muted center', role: 'status' });
-  const selectedLabel = el('p', { class: 'center', style: 'font-weight:700;margin:0' });
+  const status = el('p', { class: 'small muted center reader-status', role: 'status' });
+  const selectedLabel = el('p', { class: 'reader-selected' });
   const markBtn = el('button', { class: 'btn btn-secondary btn-small', type: 'button' });
   const playBtn = el('button', { class: 'btn btn-small', type: 'button', text: '▶ تلاوة الآية' });
 
@@ -386,7 +390,7 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
     for (const [num, node] of ayahNodes) {
       node.classList.toggle('selected', num === selected);
     }
-    selectedLabel.textContent = `الآية المحددة: ${selected} من ${surah.ayahs}`;
+    selectedLabel.textContent = `الآية ${selected}/${surah.ayahs}`;
     const idx = globalIndex(meta, surahNumber, selected);
     markBtn.textContent = store.state.quran.read[idx] ? 'إلغاء تعليمها كمقروءة' : 'تعليمها كمقروءة';
   }
@@ -479,11 +483,10 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
     drawSelection();
   });
 
-  root.append(el('div', { class: 'reader-bar' }, [
-    selectedLabel,
-    status,
+  const toolsPanel = el('div', {
+    class: 'reader-tools', id: 'reader-tools', hidden: !readerToolsOpen,
+  }, [
     el('div', { class: 'btn-row mt' }, [
-      playBtn,
       el('button', {
         class: 'btn btn-ghost btn-small', type: 'button', text: '⏹ إيقاف الصوت',
         onclick: () => stopRecitation(),
@@ -547,7 +550,30 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
         onclick: () => go(`#/quran/read/${surahNumber + 1}/1`),
       }),
     ]),
-  ]));
+  ]);
+  const toolsToggle = el('button', {
+    class: 'btn btn-secondary btn-small reader-tools-toggle', type: 'button',
+    'aria-expanded': String(readerToolsOpen),
+    'aria-controls': 'reader-tools',
+    'aria-label': readerToolsOpen ? 'إغلاق أدوات القراءة' : 'فتح أدوات القراءة',
+    text: readerToolsOpen ? 'الأدوات ⌄' : 'الأدوات ⌃',
+  });
+  toolsToggle.addEventListener('click', () => {
+    readerToolsOpen = !readerToolsOpen;
+    toolsPanel.hidden = !readerToolsOpen;
+    toolsToggle.setAttribute('aria-expanded', String(readerToolsOpen));
+    toolsToggle.setAttribute('aria-label', readerToolsOpen ? 'إغلاق أدوات القراءة' : 'فتح أدوات القراءة');
+    toolsToggle.textContent = readerToolsOpen ? 'الأدوات ⌄' : 'الأدوات ⌃';
+  });
+  root.append(
+    el('div', { class: 'reader-bar' }, [
+      el('div', { class: 'reader-bar-main' }, [selectedLabel, playBtn, toolsToggle]),
+      status,
+      toolsPanel,
+    ]),
+    // Lets the last ayahs scroll clear of the sticky bar and tab bar.
+    el('div', { class: 'quran-end-spacer', 'aria-hidden': 'true' }),
+  );
 
   drawSelection();
   requestAnimationFrame(() => {

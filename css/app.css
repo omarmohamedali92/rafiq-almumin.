@@ -260,9 +260,23 @@ html[dir="ltr"] .switch input:checked + .track::after { transform: translateX(22
 .reader-bar {
   position: sticky; bottom: calc(var(--tab-bar-h) + env(safe-area-inset-bottom, 0px) + 8px);
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-  box-shadow: var(--shadow); padding: 10px; margin-top: 16px; z-index: 20;
+  box-shadow: var(--shadow); padding: 8px 10px; margin-top: 16px; z-index: 20;
 }
 .reader-bar .btn-row { align-items: center; }
+.reader-bar-main { display: flex; align-items: center; gap: 8px; }
+.reader-selected {
+  margin: 0; font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.reader-bar-main .btn { min-height: 44px; white-space: nowrap; }
+.reader-bar-main .btn:first-of-type { flex: 1; }
+.reader-tools-toggle { min-width: 96px; }
+.reader-status { margin: 6px 0 0; }
+.reader-status:empty { display: none; }
+.reader-tools {
+  max-height: 52dvh; overflow-y: auto; overscroll-behavior: contain;
+  margin-top: 4px; padding-bottom: 2px;
+}
+.quran-end-spacer { height: calc(var(--tab-bar-h) + env(safe-area-inset-bottom, 0px) + 72px); }
 
 /* Qibla */
 .compass-wrap { display: flex; flex-direction: column; align-items: center; gap: 14px; }

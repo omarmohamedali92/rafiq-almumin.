@@ -1,8 +1,11 @@
 import { el, toast, confirmSheet } from '../ui.js';
 import { PRAYERS, METHODS, COUNTDOWN_PRAYERS } from '../prayer.js';
+import { CITIES, COUNTRIES, isValidTimeZone } from '../store.js';
 import {
-  CITIES, COUNTRIES, isValidTimeZone, nearestCity, suggestedMethodForCountry,
-} from '../store.js';
+  citySourceDescription, compassHeadingFromEvent, currentScreenOrientationAngle,
+  geolocationErrorMessage, headingDifference, placeLabel, resolveCurrentPlace,
+  smoothHeading,
+} from '../location.js';
 import {
   dateKeyInTz, formatTimeInTz, formatCountdown, addDaysToKey, parseDateKey,
 } from '../time.js';
@@ -232,7 +235,9 @@ export function renderMonth(ctx, root) {
 export function renderQibla(ctx, root) {
   const { store, engine } = ctx;
   const settings = store.state.settings;
-  const bearing = engine.qiblaBearing(settings.city.lat, settings.city.lon);
+  const city = settings.city;
+  const bearing = engine.qiblaBearing(city.lat, city.lon);
+  const source = citySourceDescription(city);
 
   const rose = el('div', { class: 'rose', 'aria-hidden': 'true' }, [
     cardinal('ش', '50%', '7%'),
@@ -250,29 +255,60 @@ export function renderQibla(ctx, root) {
   };
   placeArrow(0);
 
+  const sourceEl = el('p', {
+    class: source.isCurrentLocation ? 'center muted' : 'center',
+    style: source.isCurrentLocation ? '' : 'font-weight:700',
+    role: 'status',
+    text: source.text,
+  });
   const status = el('p', {
     class: 'center muted',
-    text: `زاوية القبلة من ${settings.city.name}: ${bearing.toFixed(1)}° من الشمال باتجاه عقارب الساعة. وجّه أعلى الهاتف نحو الشمال ثم اتبع علامة الكعبة، أو فعّل البوصلة.`,
+    role: 'status',
+    'aria-live': 'polite',
+    text: `زاوية القبلة من ${placeLabel(city)}: ${bearing.toFixed(1)}° من الشمال باتجاه عقارب الساعة. وجّه أعلى الهاتف نحو الشمال ثم اتبع علامة الكعبة، أو فعّل البوصلة.`,
   });
   const headingEl = el('p', { class: 'center', style: 'font-weight:700', hidden: true });
 
-  let listening = false;
-  function onOrientation(event) {
-    let heading = null;
-    if (typeof event.webkitCompassHeading === 'number') {
-      heading = event.webkitCompassHeading; // iOS: degrees from north, clockwise
-    } else if (event.absolute && typeof event.alpha === 'number') {
-      heading = (360 - event.alpha) % 360;
+  async function useCurrentLocation(btn) {
+    btn.disabled = true;
+    status.textContent = 'جارٍ تحديد موقعك الحالي…';
+    try {
+      const resolved = await resolveCurrentPlace({
+        fallbackTz: city.tz,
+        onCoordinates: () => {
+          status.textContent = 'تم تحديد الإحداثيات، جارٍ التعرف على اسم المكان…';
+        },
+      });
+      store.update((state) => {
+        state.settings.city = { ...resolved.city, source: resolved.source };
+        if (resolved.method) state.settings.method = resolved.method;
+      });
+      toast(`تم تعيين موقعك الحالي: ${placeLabel(resolved.city)}`);
+      ctx.rerender();
+    } catch (error) {
+      btn.disabled = false;
+      status.textContent = `${geolocationErrorMessage(error)} زاوية القبلة اليدوية من ${placeLabel(city)}: ${bearing.toFixed(1)}° من الشمال.`;
     }
-    if (heading === null || Number.isNaN(heading)) return;
-    rose.style.transform = `rotate(${-heading}deg)`;
-    placeArrow(heading);
-    const diff = ((bearing - heading + 540) % 360) - 180;
+  }
+
+  let listening = false;
+  let smoothedHeading = null;
+  function onOrientation(event) {
+    const heading = compassHeadingFromEvent(
+      event,
+      currentScreenOrientationAngle(window),
+    );
+    if (heading === null) return;
+    smoothedHeading = smoothHeading(smoothedHeading, heading, 0.25);
+    rose.style.transform = `rotate(${-smoothedHeading}deg)`;
+    placeArrow(smoothedHeading);
+    const diff = headingDifference(bearing, smoothedHeading);
     headingEl.hidden = false;
     headingEl.textContent =
-      Math.abs(diff) <= 5
+      `زاوية القبلة ${bearing.toFixed(1)}° • اتجاه الهاتف ${smoothedHeading.toFixed(0)}° • ` +
+      (Math.abs(diff) <= 5
         ? 'أنت تواجه القبلة الآن ✓'
-        : `اتجاه الهاتف ${heading.toFixed(0)}° — أدر ${Math.abs(diff).toFixed(0)}° ${diff > 0 ? 'يمينًا' : 'يسارًا'}`;
+        : `أدر ${Math.abs(diff).toFixed(0)}° ${diff > 0 ? 'يمينًا' : 'يسارًا'}`);
   }
 
   async function enableCompass() {
@@ -283,39 +319,52 @@ export function renderQibla(ctx, root) {
         if (permission !== 'granted') {
           status.textContent =
             'لم يُمنح إذن الحركة. يمكنك استخدام زاوية القبلة من الشمال يدويًا: ' +
-            `${bearing.toFixed(1)}° من ${settings.city.name}.`;
+            `${bearing.toFixed(1)}° من ${placeLabel(city)}.`;
           return;
         }
       }
       if (!listening) {
-        window.addEventListener('deviceorientationabsolute', onOrientation, true);
-        window.addEventListener('deviceorientation', onOrientation, true);
+        // Exactly one listener: the absolute event where the browser has
+        // it (Android), otherwise the regular event (iOS webkit heading).
+        // Listening to both double-applies readings and makes the dial jump.
+        const eventName = 'ondeviceorientationabsolute' in window
+          ? 'deviceorientationabsolute'
+          : 'deviceorientation';
+        window.addEventListener(eventName, onOrientation, true);
         listening = true;
         ctx.onCleanup(() => {
-          window.removeEventListener('deviceorientationabsolute', onOrientation, true);
-          window.removeEventListener('deviceorientation', onOrientation, true);
+          window.removeEventListener(eventName, onOrientation, true);
         });
       }
-      status.textContent = 'البوصلة مفعّلة. أدر الهاتف حتى تصل علامة الكعبة إلى الأعلى. حرّك الهاتف على شكل 8 للمعايرة عند الحاجة، وابتعد عن المعادن والمغناطيس.';
+      status.textContent = 'البوصلة مفعّلة. أدر الهاتف حتى تصل علامة الكعبة إلى الأعلى. دقة البوصلة تعتمد على مستشعر جهازك؛ حرّكه على شكل 8 للمعايرة عند الحاجة، وابتعد عن المعادن والمغناطيس وأغطية الهاتف المغناطيسية.';
     } catch {
       status.textContent =
         'تعذّر استخدام بوصلة هذا الجهاز. زاوية القبلة من الشمال: ' +
-        `${bearing.toFixed(1)}° من ${settings.city.name}.`;
+        `${bearing.toFixed(1)}° من ${placeLabel(city)}.`;
     }
   }
 
   root.append(
     el('h1', { class: 'view-title', text: 'القبلة' }),
-    el('p', { class: 'view-sub', text: settings.city.name }),
+    el('p', { class: 'view-sub', text: placeLabel(city) }),
     el('div', { class: 'compass-wrap' }, [
       el('div', {
         class: 'compass', role: 'img',
-        'aria-label': `بوصلة القبلة. زاوية القبلة ${bearing.toFixed(1)} درجة من الشمال`,
+        'aria-label': `بوصلة القبلة. زاوية القبلة ${bearing.toFixed(1)} درجة من الشمال من ${placeLabel(city)}`,
       }, [rose, el('div', { class: 'needle', 'aria-hidden': 'true' }), arrow, el('div', { class: 'center-dot', 'aria-hidden': 'true' })]),
+      sourceEl,
       headingEl,
       status,
       el('button', {
-        class: 'btn', type: 'button', text: 'تفعيل البوصلة',
+        class: 'btn', type: 'button', text: '📍 استخدم موقعي الحالي',
+        onclick: (event) => useCurrentLocation(event.currentTarget),
+      }),
+      el('p', {
+        class: 'hint small muted center',
+        text: 'لا يُطلب الموقع إلا عند ضغط الزر. عند الضغط فقط تُرسل إحداثياتك إلى خدمة BigDataCloud للتعرف على اسم المكان، وتُحفظ الإحداثيات الفعلية في التطبيق لمواقيت الصلاة والقبلة.',
+      }),
+      el('button', {
+        class: 'btn btn-secondary', type: 'button', text: 'تفعيل البوصلة',
         onclick: enableCompass,
       }),
     ]),
@@ -379,17 +428,15 @@ export function renderCitySettings(ctx, root) {
   }
 
   async function useMyLocation(btn) {
-    if (!navigator.geolocation) {
-      status.textContent = 'هذا الجهاز لا يدعم تحديد الموقع. اختر دولة ومدينة يدويًا.';
-      return;
-    }
     btn.disabled = true;
     status.textContent = 'جارٍ تحديد الموقع…';
-    let position;
+    let resolved;
     try {
-      position = await new Promise((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(resolve, reject,
-          { timeout: 15000, maximumAge: 600000 });
+      resolved = await resolveCurrentPlace({
+        fallbackTz: settings.city.tz,
+        onCoordinates: () => {
+          status.textContent = 'تم تحديد الإحداثيات، جارٍ التعرف على المدينة…';
+        },
       });
     } catch (err) {
       btn.disabled = false;
@@ -400,60 +447,10 @@ export function renderCitySettings(ctx, root) {
           : 'تعذّر تحديد الموقع الآن. اختر مدينة يدويًا أو أعد المحاولة.';
       return;
     }
-
-    const lat = Math.round(position.coords.latitude * 10000) / 10000;
-    const lon = Math.round(position.coords.longitude * 10000) / 10000;
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || settings.city.tz;
-    status.textContent = 'تم تحديد الإحداثيات، جارٍ التعرف على المدينة…';
-
-    // Reverse geocoding (only after the explicit button press, disclosed
-    // in the UI below). Any failure falls back to the nearest known city.
-    let place = null;
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
-      const url = 'https://api.bigdatacloud.net/data/reverse-geocode-client' +
-        `?latitude=${lat}&longitude=${lon}&localityLanguage=ar`;
-      const response = await fetch(url, { signal: controller.signal });
-      clearTimeout(timer);
-      if (response.ok) {
-        const data = await response.json();
-        const name = data.city || data.locality || data.principalSubdivision;
-        if (name) {
-          place = {
-            id: 'geolocation',
-            name,
-            country: data.countryName || '',
-            countryCode: (data.countryCode || '').toUpperCase(),
-          };
-        }
-      }
-    } catch {
-      place = null; // offline / timeout / service error -> fallback below
-    }
     btn.disabled = false;
-
-    if (place) {
-      applyCity(
-        { ...place, lat, lon, tz, approximate: false },
-        'geolocation',
-        suggestedMethodForCountry(place.countryCode),
-      );
-    } else {
-      const nearest = nearestCity(lat, lon);
-      applyCity(
-        {
-          id: 'geolocation',
-          name: nearest.name,
-          country: nearest.country,
-          countryCode: nearest.countryCode,
-          lat, lon, tz,
-          approximate: true,
-        },
-        'geolocation-nearest',
-        nearest.method,
-      );
-      toast(`تعذّر التعرف على المدينة من الخدمة؛ استُخدمت أقرب مدينة معروفة تقريبًا: ${nearest.name}، ${nearest.country}`);
+    applyCity(resolved.city, resolved.source, resolved.method);
+    if (resolved.source === 'geolocation-nearest') {
+      toast(`تعذّر التعرف على المدينة من الخدمة؛ استُخدمت أقرب مدينة معروفة تقريبًا: ${placeLabel(resolved.city)}`);
     }
   }
 
