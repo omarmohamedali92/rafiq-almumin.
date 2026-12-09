@@ -2,7 +2,7 @@ import { el, toast, confirmSheet } from '../ui.js';
 import { dateKeyInTz, hijriParts, formatGregorianAr, parseDateKey } from '../time.js';
 import { field, switchInput } from './prayer.js';
 
-export const APP_VERSION = '1.3.8';
+export const APP_VERSION = '1.4.0';
 
 export function renderMore(ctx, root) {
   const { store, go } = ctx;

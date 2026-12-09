@@ -53,6 +53,7 @@ export class BackgroundKeepAlive {
     this.desired = false; // caller wants the session running
     this.suspended = false; // paused for real audio (adhan/tone/recitation)
     this.playing = false;
+    this.tonePlaying = false; // alarm tone is ringing through this element
     this.generation = 0; // invalidates stale async play() attempts
   }
 
@@ -109,6 +110,7 @@ export class BackgroundKeepAlive {
   // user gesture to retry.
   start() {
     this.desired = true;
+    if (this.tonePlaying) return true; // alarm is ringing through us
     if (this.suspended) return false;
     const audio = this.ensureAudio();
     if (!audio) return false;
@@ -140,9 +142,74 @@ export class BackgroundKeepAlive {
     return true;
   }
 
-  // Pause while real audio (adhan, alarm tone, recitation) plays so the
+  get isTonePlaying() {
+    return Boolean(this.tonePlaying && this.audio &&
+      !this.audio.paused && !this.audio.ended);
+  }
+
+  // Ring an alarm tone through THIS already-playing element. On iOS a
+  // fresh/separate element's play() at fire time can be rejected even
+  // when primed, and pausing this element first can collapse the audio
+  // session that kept the app alive — Omar's test: notification arrived
+  // in the background but no sound at all. Swapping the src of the
+  // element that is already playing keeps the same live session, so
+  // the tone starts automatically with no user action. Returns false
+  // (and restores the near-silent loop) if playback is rejected, so the
+  // caller can fall back to the normal tone player.
+  async playToneOverSession(file, volume = 1) {
+    const audio = this.ensureAudio();
+    if (!audio || !file) return false;
+    if (!this.playing || audio.paused) return false; // no live session to reuse
+    const generation = ++this.generation;
+    try {
+      audio.src = file;
+      audio.loop = true;
+      audio.muted = false;
+      audio.volume = Math.max(0.05, Math.min(1, Number(volume) || 1));
+      try { audio.currentTime = 0; } catch { /* not seekable yet */ }
+      await audio.play?.();
+      if (generation !== this.generation) return false;
+      this.tonePlaying = true;
+      this.playing = true;
+      this.setMediaSession('playing');
+      return true;
+    } catch {
+      if (generation === this.generation) {
+        this.tonePlaying = false;
+        this.restoreKeepAliveLoop();
+      }
+      return false;
+    }
+  }
+
+  // Back from alarm tone to the near-silent loop (if still desired).
+  restoreKeepAliveLoop() {
+    const audio = this.ensureAudio();
+    if (!audio) return;
+    this.tonePlaying = false;
+    audio.src = this.src;
+    audio.loop = true;
+    audio.muted = false;
+    audio.volume = 0.01;
+    if (this.desired && !this.suspended) {
+      this.playing = false;
+      this.start();
+    } else {
+      this.playing = false;
+      try { audio.pause(); } catch { /* already paused */ }
+    }
+  }
+
+  stopTone() {
+    if (this.tonePlaying) this.restoreKeepAliveLoop();
+  }
+
+  // Pause while real audio (adhan, recitation, previews) plays so the
   // keep-alive never competes with it; resume() restarts if still desired.
+  // Never pauses while the alarm tone itself is ringing through this
+  // element — that would silence the alarm.
   suspend() {
+    if (this.tonePlaying) return;
     this.suspended = true;
     ++this.generation;
     this.playing = false;
@@ -152,6 +219,7 @@ export class BackgroundKeepAlive {
 
   resume() {
     this.suspended = false;
+    if (this.tonePlaying) return true;
     if (this.desired) return this.start();
     return false;
   }
@@ -161,6 +229,13 @@ export class BackgroundKeepAlive {
     this.suspended = false;
     ++this.generation;
     this.playing = false;
+    if (this.tonePlaying && this.audio) {
+      // Reset to the keep-alive asset so a later start() is near-silent,
+      // never a leftover loud alarm tone.
+      this.tonePlaying = false;
+      this.audio.src = this.src;
+      this.audio.volume = 0.01;
+    }
     try { this.audio?.pause(); } catch { /* already paused */ }
     this.setMediaSession('none');
   }

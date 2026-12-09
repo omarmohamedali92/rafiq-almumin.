@@ -464,18 +464,6 @@ table.month tr.today td { background: var(--accent-soft); font-weight: 700; }
 .tab-btn[aria-current="page"] { color: var(--primary-strong); }
 .tab-btn[aria-current="page"] .t-icon { transform: translateY(-1px); }
 
-/* Floating stop-all-audio button: visible whenever any sound plays */
-#stop-audio-btn {
-  position: fixed; z-index: 70;
-  bottom: calc(var(--tab-bar-h) + env(safe-area-inset-bottom, 0px) + 16px);
-  inset-inline-end: 16px;
-  min-height: 52px; padding: 12px 20px; border-radius: 999px;
-  border: 2px solid var(--surface); background: var(--danger); color: #fff;
-  font-weight: 800; font-size: 1rem; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
-}
-html[data-theme="dark"] #stop-audio-btn { color: #2a0a08; }
-#stop-audio-btn:active { transform: scale(0.97); }
-
 /* Toast & sheet */
 #toast {
   position: fixed; bottom: calc(var(--tab-bar-h) + env(safe-area-inset-bottom, 0px) + 16px);

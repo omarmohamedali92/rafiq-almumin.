@@ -62,11 +62,20 @@ export class TonePlayer {
     this.audioContext = null;
     this.generation = 0; // invalidates stale async playback attempts
     this.playingTone = null;
+    this.soundPlaying = false; // confirmed audible playback, not just attempted
     this.onStateChange = onStateChange || null;
     this.onFailure = onFailure || null;
   }
 
   get playing() { return Boolean(this.playingTone); }
+  // True only when sound is genuinely coming out: the element is not
+  // paused (iOS can pause it in the background) or the fallback beep
+  // timer is running on a live context. Retry logic relies on this.
+  get isSoundPlaying() {
+    if (this.fallbackTimer) return this.audioContext?.state === 'running';
+    return Boolean(this.soundPlaying && this.audio &&
+      !this.audio.paused && !this.audio.ended);
+  }
   notify() { this.onStateChange?.(this.playing); }
 
   ensureAudio() {
@@ -79,8 +88,17 @@ export class TonePlayer {
     });
     audio.addEventListener?.('error', () => {
       if (this.audio === audio && this.playingTone && !this.fallbackTimer) {
+        this.soundPlaying = false;
         this.handlePlaybackFailure(this.generation);
       }
+    });
+    audio.addEventListener?.('playing', () => {
+      if (this.audio === audio && this.playingTone) this.soundPlaying = true;
+    });
+    audio.addEventListener?.('pause', () => {
+      // iOS may pause the element when the app backgrounds; that is not
+      // audible ringing even though playingTone is still set.
+      if (this.audio === audio && !this.fallbackTimer) this.soundPlaying = false;
     });
     this.audio = audio;
     return audio;
@@ -158,6 +176,7 @@ export class TonePlayer {
     }
     this.stopPlaybackOnly();
     const generation = ++this.generation;
+    this.soundPlaying = false;
     this.playingTone = toneId;
     this.notify();
     if (this.currentFile !== file) {
@@ -192,16 +211,23 @@ export class TonePlayer {
     }
     if (attempt?.then) {
       attempt.then(
-        () => { if (generation === this.generation) this.unlocked = true; },
+        () => {
+          if (generation === this.generation) {
+            this.unlocked = true;
+            this.soundPlaying = true;
+          }
+        },
         () => this.handlePlaybackFailure(generation, { loop, volume, retriesLeft }),
       );
     } else {
       this.unlocked = true;
+      this.soundPlaying = true;
     }
   }
 
   handlePlaybackFailure(generation, options = {}) {
     if (generation !== this.generation || !this.playingTone) return;
+    this.soundPlaying = false;
     const { loop = false, volume = 1, retriesLeft = 0 } = options;
     if (retriesLeft > 0 && this.audio) {
       // One retry after a reload: covers a half-loaded/precache-miss file.
@@ -222,6 +248,7 @@ export class TonePlayer {
     }
     if (generation !== this.generation) return; // stopped meanwhile
     if (!context || context.state !== 'running') {
+      this.soundPlaying = false;
       this.playingTone = null;
       this.notify();
       this.onFailure?.(toneId);
@@ -229,6 +256,7 @@ export class TonePlayer {
     }
     const beep = () => this.beepPattern(context, clampVolume(volume));
     beep();
+    this.soundPlaying = true;
     clearInterval(this.fallbackTimer);
     this.fallbackTimer = setInterval(beep, 2000);
     if (!loop) {
@@ -255,6 +283,7 @@ export class TonePlayer {
   }
 
   stopPlaybackOnly() {
+    this.soundPlaying = false;
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     if (this.fallbackTimer) { clearInterval(this.fallbackTimer); this.fallbackTimer = null; }
     if (this.audio) {

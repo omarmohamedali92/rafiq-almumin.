@@ -17,7 +17,7 @@ import {
 import { TONE_FILES, TonePlayer } from '../js/tones.js';
 import { CounterSound } from '../js/counter-sound.js';
 import {
-  BackgroundKeepAlive, shouldRunBackgroundKeepAlive, KEEPALIVE_WINDOW_MS,
+  BackgroundKeepAlive, shouldRunBackgroundKeepAlive, KEEPALIVE_SRC, KEEPALIVE_WINDOW_MS,
 } from '../js/background-audio.js';
 import {
   citySourceDescription, compassHeadingFromEvent, geolocationErrorMessage,
@@ -516,7 +516,7 @@ test('no visible null text and no update prompt in the shell', async () => {
   assert.ok(!index.includes('update-banner'));
   assert.ok(!index.includes('يتوفر تحديث جديد'));
   assert.ok(!app.includes('update-banner'));
-  assert.ok(index.includes('stop-audio-btn'));
+  assert.ok(!index.includes('stop-audio-btn'));
   assert.ok(app.includes('stopAllAudio'));
   // Conditional children must never reach native replaceChildren/append,
   // which would stringify null into visible text.
@@ -563,7 +563,7 @@ test('alarm tone list is 15 file tones plus adhan; version visible', async () =>
     readFile(new URL('../package.json', import.meta.url), 'utf8'),
   ]);
   const version = JSON.parse(pkg).version;
-  assert.equal(version, '1.3.8');
+  assert.equal(version, '1.4.0');
   assert.ok(more.includes(`APP_VERSION = '${version}'`));
   assert.ok(more.includes('الإصدار ${APP_VERSION}'));
 });
@@ -851,7 +851,7 @@ test('reader: basmala heading, sticky surah name + prev/next, natural spacing', 
   assert.ok(css.includes('--header-h: calc(env(safe-area-inset-top, 0px)'));
   // Scrolled-to ayahs/basmala clear the header + sticky block.
   assert.ok(css.includes('scroll-margin-top: calc(var(--header-h)'));
-  assert.ok(sw.includes("zad-al-yawm-v22"));
+  assert.ok(sw.includes("zad-al-yawm-v24"));
 });
 
 test('qibla marker and needle geometry wraps across 0/360', () => {
@@ -912,7 +912,7 @@ test('qibla page: dark emerald dial, gold needle, guidance pill (v1.3.5)', async
   assert.ok(dialCss.includes('height: 38%'));
   assert.ok(dialCss.includes('transform-origin: 50% 100%'));
   assert.ok(css.includes('.btn-gold'));
-  assert.ok(sw.includes('zad-al-yawm-v22'));
+  assert.ok(sw.includes('zad-al-yawm-v24'));
 });
 
 test('adhkar references are Arabic only, citations preserved (v1.3.7)', async () => {
@@ -997,7 +997,7 @@ test('counter sound: soft tap, completion chime, undo, stop, no stacking', async
   assert.ok(view.includes("playCounterSound('undo'"));
   assert.ok(app.includes('stopCounterSound();'));
   assert.ok(sw.includes("'./js/counter-sound.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v22'));
+  assert.ok(sw.includes('zad-al-yawm-v24'));
 });
 
 test('background alarm mode: opt-in, 2h window, keep-alive lifecycle (v1.3.8)', async () => {
@@ -1098,10 +1098,78 @@ test('background alarm mode: opt-in, 2h window, keep-alive lifecycle (v1.3.8)', 
   assert.ok(app.includes('keepAliveSuppressed = true;'));
   assert.ok(app.includes('backgroundKeepAlive.suspend();'));
   assert.ok(sw.includes("'./js/background-audio.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v22'));
+  assert.ok(sw.includes('zad-al-yawm-v24'));
   const audioPrecache = sw.slice(sw.indexOf('AUDIO_PRECACHE'));
   assert.ok(audioPrecache.includes("'./assets/keepalive.wav'"));
   const corePrecache = sw.slice(sw.indexOf('CORE_PRECACHE'), sw.indexOf('AUDIO_CACHE'));
   assert.ok(!corePrecache.includes('keepalive'), 'keep-alive audio is best-effort, not atomic core');
   assert.ok(asset.size > 10000 && asset.size < 100000, 'tiny local loop asset');
+});
+
+test('background alarm sound: rings through live keep-alive session (v1.4.0)', async () => {
+  // TonePlayer reports genuinely-audible state, not just attempted.
+  const tones = fakeAudioClass();
+  const { FakeContext } = fakeContextClass();
+  const player = new TonePlayer({ AudioCtor: tones.FakeAudio, AudioContextCtor: FakeContext });
+  assert.equal(player.isSoundPlaying, false);
+  player.play('beep', { loop: true });
+  await flush();
+  assert.equal(player.isSoundPlaying, true, 'confirmed playback is audible');
+  tones.instances[0].pause();
+  tones.instances[0].listeners.pause(); // iOS pauses element in background
+  assert.equal(player.playing, true, 'tone still selected');
+  assert.equal(player.isSoundPlaying, false, 'paused element is not ringing');
+  player.stop();
+  assert.equal(player.isSoundPlaying, false);
+
+  // Keep-alive element swaps to the tone without collapsing the session.
+  const ka = fakeAudioClass();
+  const keepAlive = new BackgroundKeepAlive({ AudioCtor: ka.FakeAudio, mediaSession: null });
+  assert.equal(await keepAlive.playToneOverSession(TONE_FILES.beep, 1), false,
+    'no live session yet: caller must fall back');
+  keepAlive.start();
+  await flush();
+  assert.equal(keepAlive.playing, true);
+  assert.equal(await keepAlive.playToneOverSession(TONE_FILES.beep, 1), true);
+  assert.equal(ka.instances.length, 1, 'same already-playing element rings');
+  assert.equal(ka.instances[0].src, TONE_FILES.beep);
+  assert.equal(ka.instances[0].volume, 1);
+  assert.equal(keepAlive.isTonePlaying, true);
+  keepAlive.suspend(); // registration/sync must never silence the alarm
+  assert.equal(ka.instances[0].paused, false, 'suspend does not pause ringing tone');
+  assert.equal(keepAlive.isTonePlaying, true);
+  keepAlive.stopTone();
+  await flush();
+  assert.equal(ka.instances[0].src, KEEPALIVE_SRC, 'restores near-silent loop');
+  assert.ok(ka.instances[0].volume <= 0.01);
+  assert.equal(keepAlive.playing, true, 'session continues after tone');
+  // Rejected swap restores the loop and reports failure for fallback.
+  const blocked = fakeAudioClass(['ok', 'reject', 'ok']);
+  const retry = new BackgroundKeepAlive({ AudioCtor: blocked.FakeAudio, mediaSession: null });
+  retry.start();
+  await flush();
+  assert.equal(await retry.playToneOverSession(TONE_FILES.beep, 1), false);
+  await flush();
+  assert.equal(blocked.instances[0].src, KEEPALIVE_SRC);
+  assert.equal(retry.isTonePlaying, false);
+  retry.stop();
+
+  // Wiring: no suspend at fire time, retry on return/tap, sheet kept,
+  // notification not silent, silent-switch hint, no floating button.
+  const [app, view, index] = await Promise.all([
+    readFile(new URL('../js/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../js/views/alarms.js', import.meta.url), 'utf8'),
+    readFile(new URL('../index.html', import.meta.url), 'utf8'),
+  ]);
+  assert.ok(app.includes('playToneOverSession(toneFile, volume)'));
+  assert.ok(!app.includes('ringingAlarmId = alarm.id;\n  backgroundKeepAlive.suspend()'));
+  assert.ok(app.includes('if (ringingAlarmId) {'));
+  assert.ok(app.includes('ensureRingingSheetVisible();'));
+  assert.ok(app.includes('retryRingingAlarmSound();'));
+  assert.ok(app.includes('if (isAlarmSoundActuallyPlaying()) return false;'));
+  assert.ok(app.includes('state.soundMutedByUser'));
+  assert.ok(app.includes('silent: false'));
+  assert.ok(view.includes('وضع الصامت'));
+  assert.ok(view.includes('صوت إشعارات'));
+  assert.ok(!index.includes('stop-audio-btn'), 'no floating stop button');
 });

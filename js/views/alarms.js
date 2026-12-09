@@ -181,7 +181,7 @@ export function renderAlarms(ctx, root) {
       el('p', { style: 'margin:0;font-weight:800', text: 'إشعارات المنبه' }),
       el('p', {
         class: 'small muted',
-        text: `إذن إشعارات النظام: ${notificationPermissionLabel()}. عند منح الإذن يظهر إشعار نظام بصوته عند رنين المنبه حتى لو كنت داخل تطبيق آخر.`,
+        text: `إذن إشعارات النظام: ${notificationPermissionLabel()}. عند منح الإذن يظهر إشعار نظام بصوته عند رنين المنبه حتى لو كنت داخل تطبيق آخر. إذا وصل الإشعار بلا صوت، تأكد من إيقاف وضع الصامت في الموبايل وتفعيل صوت إشعارات «رفيق المؤمن» من إعدادات الموبايل ثم الإشعارات.`,
       }),
       ('Notification' in window && Notification.permission === 'default')
         ? el('button', {

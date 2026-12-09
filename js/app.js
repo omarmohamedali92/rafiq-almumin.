@@ -2,7 +2,7 @@ import { Store } from './store.js';
 import { createPrayerEngine, COUNTDOWN_PRAYERS } from './prayer.js';
 import { dateKeyInTz, msUntilMidnightInTz, formatTimeInTz, addDaysToKey } from './time.js';
 import { dueAlarmOccurrence, nextAlarmOccurrence, snoozeTime, ALARM_TONES } from './alarms.js';
-import { TonePlayer } from './tones.js';
+import { TonePlayer, TONE_FILES } from './tones.js';
 import { stopCounterSound } from './counter-sound.js';
 import { BackgroundKeepAlive, shouldRunBackgroundKeepAlive } from './background-audio.js';
 import { el, toast, openSheet } from './ui.js';
@@ -50,33 +50,19 @@ let adhanPrimed = false;
 let swRegistration = null;
 let alarmSoundCapTimer = null;
 
-// ---- Global stop-all-audio hub ----
+// ---- Audio-source registry ----
 // Every long sound source (adhan, alarm tones/previews, Quran
-// recitation) registers a stop function here while it plays. The floating
-// button is visible exactly while at least one source is active, and
-// pressing it stops everything immediately without closing the app.
-// Stopping a ringing alarm's sound this way leaves its sheet (stop/snooze)
-// and dedupe state untouched, so it cannot re-ring or lose its snooze.
+// recitation) registers a stop function here while it plays, so the
+// background keep-alive can pause around real audio and stopAllAudio
+// can silence everything. Each sound keeps its own in-context stop
+// button; there is no floating stop button (removed at Omar's request).
 const activeAudioSources = new Map(); // id -> { label, stop }
-const stopAudioBtn = document.getElementById('stop-audio-btn');
-
-function refreshStopAudioButton() {
-  if (!stopAudioBtn) return;
-  const labels = [...activeAudioSources.values()].map((s) => s.label);
-  stopAudioBtn.hidden = labels.length === 0;
-  if (labels.length) {
-    stopAudioBtn.textContent = `⏹ إيقاف الصوت`;
-    stopAudioBtn.setAttribute('aria-label',
-      `إيقاف كل الصوت الجاري الآن: ${labels.join('، ')}`);
-  }
-}
 
 // Opt-in background keep-alive (see background-audio.js): a near-silent
 // loop that keeps an audio session alive while an ordinary alarm is
 // pending, so iOS is less likely to freeze timers in the background.
 // It is NOT an active audio source (no stop button for silence alone);
-// it pauses whenever real audio plays and resumes afterwards. Pressing
-// «إيقاف الصوت» stops it and suppresses restart until the next tap.
+// it pauses whenever real audio plays and resumes afterwards.
 let keepAliveSuppressed = false;
 const backgroundKeepAlive = new BackgroundKeepAlive({
   onExternalStop: () => { keepAliveSuppressed = true; },
@@ -84,6 +70,16 @@ const backgroundKeepAlive = new BackgroundKeepAlive({
 
 function syncBackgroundKeepAlive({ fromGesture = false } = {}) {
   if (fromGesture) keepAliveSuppressed = false;
+  if (ringingAlarmId) {
+    // Never let the 2-hour window logic stop the session while an alarm
+    // is ringing: at fire time the next occurrence is already tomorrow,
+    // so shouldRun would say false and kill the live audio session
+    // (and the tone ringing through it) seconds after it started.
+    if (backgroundKeepAlive.desired && !keepAliveSuppressed) {
+      backgroundKeepAlive.resume();
+    }
+    return backgroundKeepAlive.playing;
+  }
   const should = !keepAliveSuppressed &&
     shouldRunBackgroundKeepAlive(store.state.settings, store.state.alarms);
   if (!should) {
@@ -91,7 +87,11 @@ function syncBackgroundKeepAlive({ fromGesture = false } = {}) {
     return false;
   }
   backgroundKeepAlive.desired = true;
-  if (ringingAlarmId || activeAudioSources.size) {
+  // While an ordinary alarm is ringing the near-silent loop stays
+  // running underneath it: pausing it at fire time can collapse the
+  // iOS audio session and get the tone's play() rejected (Omar's
+  // background test: notification arrived, no sound at all).
+  if (activeAudioSources.size && !ringingAlarmId) {
     backgroundKeepAlive.suspend();
     return false;
   }
@@ -100,23 +100,28 @@ function syncBackgroundKeepAlive({ fromGesture = false } = {}) {
 
 function registerAudioSource(id, label, stop) {
   activeAudioSources.set(id, { label, stop });
-  backgroundKeepAlive.suspend();
-  refreshStopAudioButton();
+  // Alarm tone/adhan registration must not suspend the keep-alive
+  // before the tone is confirmed playing (see above).
+  if (!(ringingAlarmId && (id === 'tone' || id === 'adhan'))) {
+    backgroundKeepAlive.suspend();
+  }
   return () => unregisterAudioSource(id);
 }
 function unregisterAudioSource(id) {
-  if (activeAudioSources.delete(id)) {
-    refreshStopAudioButton();
-    if (!activeAudioSources.size) syncBackgroundKeepAlive();
+  if (activeAudioSources.delete(id) && !activeAudioSources.size) {
+    syncBackgroundKeepAlive();
   }
 }
 
 function stopAllAudio() {
+  if (ringingAlarmState) {
+    ringingAlarmState.soundMutedByUser = true;
+    ringingAlarmState.startGeneration += 1;
+  }
   keepAliveSuppressed = true;
   backgroundKeepAlive.stop();
   const sources = [...activeAudioSources.values()];
   activeAudioSources.clear();
-  refreshStopAudioButton();
   for (const { stop } of sources) {
     try { stop(); } catch { /* already stopped */ }
   }
@@ -127,8 +132,6 @@ function stopAllAudio() {
   });
   try { navigator.vibrate?.(0); } catch { /* unsupported */ }
 }
-stopAudioBtn?.addEventListener('click', stopAllAudio);
-
 const tonePlayer = new TonePlayer({
   onStateChange: (playing) => {
     if (playing) registerAudioSource('tone', 'نغمة المنبه', () => tonePlayer.stop());
@@ -138,7 +141,9 @@ const tonePlayer = new TonePlayer({
     // Autoplay was blocked and even the generated fallback could not
     // start (no user gesture unlocked audio yet). The ringing sheet's
     // «تشغيل الصوت الآن» button is a gesture, so tapping it will ring.
-    toast('تعذّر تشغيل صوت المنبه تلقائيًا — اضغط «تشغيل الصوت الآن»');
+    if (document.visibilityState === 'visible') {
+      toast('تعذّر تشغيل صوت المنبه تلقائيًا — اضغط «تشغيل الصوت الآن»');
+    }
     vibrateDevice(true);
   },
 });
@@ -175,7 +180,16 @@ function primeAlarmAudio(toneId) {
   if (toneId) tonePlayer.prime(toneId);
 }
 
-function unlockAudioFromGesture() {
+function unlockAudioFromGesture(event) {
+  // Safety net: a tap/keypress while an alarm sheet is ringing but its
+  // sound never started (blocked in the background) retries the sound
+  // from this gesture. Taps on the sheet's own buttons are excluded —
+  // stop/snooze must not start the sound first, and «تشغيل الصوت الآن»
+  // starts it itself.
+  const inRingingSheet = event?.target?.closest?.('.sheet, .sheet-backdrop');
+  if (ringingAlarmId && !inRingingSheet && event?.key !== 'Escape') {
+    if (retryRingingAlarmSound()) return;
+  }
   syncBackgroundKeepAlive({ fromGesture: true });
   if (activeAudioSources.size) return; // never disturb playing audio
   const next = nextEnabledAlarm();
@@ -194,6 +208,7 @@ for (const eventName of ['pause', 'ended', 'error']) {
 }
 
 function stopAllAlarmSound() {
+  backgroundKeepAlive.stopTone();
   tonePlayer.stop();
   adhanAudio.pause();
   adhanAudio.currentTime = 0;
@@ -384,13 +399,24 @@ function scheduleMidnight() {
 // restore, window focus) checks due alarms at once instead of waiting
 // for the 15s interval. Dedupe keys keep this from ever re-ringing.
 function catchUpAlarmChecks() {
+  if (ringingAlarmId) {
+    // Already ringing (fired in the background): keep its sheet visible
+    // and retry the sound if it never actually started. A prayer sheet
+    // must not replace the ringing alarm sheet here.
+    ensureRingingSheetVisible();
+    retryRingingAlarmSound();
+    scheduleNextAlarmCheck();
+    return;
+  }
   checkPrayerAlert();
   checkOrdinaryAlarms();
   scheduleNextAlarmCheck();
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
-    render(true);
+    // While an alarm is ringing, re-rendering the view must not disturb
+    // its sheet; catch-up retries the sound instead.
+    if (!ringingAlarmId) render(true);
     scheduleMidnight();
     catchUpAlarmChecks();
     // A resumed (not reopened) PWA should still pick up new releases.
@@ -494,23 +520,98 @@ function checkPrayerAlert() {
 }
 
 let ringingAlarmId = null;
+let ringingAlarmState = null; // { alarm, startAlarmSound, sheet, sheetBackdrop,
+//   soundMutedByUser, soundDeadline, startGeneration, finished }
+
+// Is alarm sound genuinely audible right now (not merely attempted)?
+function isAlarmSoundActuallyPlaying() {
+  if (backgroundKeepAlive.isTonePlaying) return true;
+  if (tonePlayer.isSoundPlaying) return true;
+  return Boolean(ringingAlarmState?.alarm.tone === 'adhan' &&
+    !adhanAudio.paused && !adhanAudio.ended);
+}
+
+function ensureRingingSheetVisible() {
+  const state = ringingAlarmState;
+  if (!state?.sheet || state.finished) return;
+  if (!document.contains(state.sheet) && state.sheetBackdrop) {
+    document.getElementById('sheet-root')?.replaceChildren(state.sheetBackdrop);
+  }
+}
+
+// Safety net only: the design goal is automatic background ringing.
+// If the sound was blocked in the background, returning to the app or
+// tapping anywhere retries it. Never restarts sound that is genuinely
+// playing, never overrides the user's stop-sound, and never rings past
+// the 5-minute cap.
+function retryRingingAlarmSound() {
+  const state = ringingAlarmState;
+  if (!state || state.finished || state.soundMutedByUser) return false;
+  if (Date.now() >= state.soundDeadline) return false;
+  if (isAlarmSoundActuallyPlaying()) return false;
+  state.startAlarmSound();
+  return true;
+}
 
 function fireOrdinaryAlarm(alarm, due) {
   ringingAlarmId = alarm.id;
-  backgroundKeepAlive.suspend();
+  // Do NOT suspend the keep-alive here: its live audio session is what
+  // lets the tone start automatically in the background. If it was
+  // suspended for earlier audio, resume it underneath the alarm.
+  if (backgroundKeepAlive.desired) backgroundKeepAlive.resume();
   const toneName = ALARM_TONES.find((t) => t.id === alarm.tone)?.name || '';
   const title = `⏰ ${alarm.label || 'منبه'}`;
   const body = `${alarm.time}${alarm.label ? ` — ${alarm.label}` : ''}`;
   showSystemNotification(title, body, `alarm-${alarm.id}`, true);
   vibrateDevice(true);
 
+  const state = {
+    alarm,
+    startAlarmSound: null,
+    sheet: null,
+    sheetBackdrop: null,
+    soundMutedByUser: false,
+    soundDeadline: Date.now() + 5 * 60 * 1000,
+    startGeneration: 0,
+    finished: false,
+  };
+  ringingAlarmState = state;
+
   // Ring the chosen tone repeatedly until stop/snooze (capped at 5 minutes
-  // so a forgotten alarm does not sound forever). If the file cannot play
-  // (autoplay block, load failure), TonePlayer retries and falls back to
-  // a generated beep; the sheet button below re-rings from a user tap.
-  const startAlarmSound = () => {
-    stopAllAlarmSound();
+  // so a forgotten alarm does not sound forever). Primary route for
+  // automatic background sound: ring through the keep-alive element that
+  // is already playing (same live iOS audio session). Fallbacks: the
+  // primed TonePlayer element, then generated beeps; retry on return.
+  const startAlarmSound = async ({ manual = false } = {}) => {
+    if (state.finished) return;
+    if (manual) {
+      state.soundMutedByUser = false;
+      state.soundDeadline = Date.now() + 5 * 60 * 1000;
+    }
+    const generation = ++state.startGeneration;
     const volume = store.state.settings.alarmVolume;
+    if (!backgroundKeepAlive.isTonePlaying) stopAllAlarmSound();
+    clearTimeout(alarmSoundCapTimer);
+    alarmSoundCapTimer = setTimeout(() => {
+      // Cap reached: silence the sound; the sheet stays for stop/snooze
+      // and automatic retries must not restart it afterwards.
+      state.soundDeadline = Date.now();
+      stopAllAlarmSound();
+    }, Math.max(0, state.soundDeadline - Date.now()));
+
+    const toneFile = alarm.tone === 'adhan' ? 'assets/adhan.mp3' : TONE_FILES[alarm.tone];
+    if (toneFile && backgroundKeepAlive.playing) {
+      const rang = await backgroundKeepAlive.playToneOverSession(toneFile, volume);
+      if (generation !== state.startGeneration || state.finished) {
+        if (rang) backgroundKeepAlive.stopTone();
+        return;
+      }
+      if (rang) {
+        registerAudioSource('tone', 'نغمة المنبه', () => backgroundKeepAlive.stopTone());
+        return;
+      }
+    }
+    if (generation !== state.startGeneration || state.finished) return;
     if (alarm.tone === 'adhan') {
       adhanAudio.loop = true;
       adhanAudio.muted = false;
@@ -518,21 +619,26 @@ function fireOrdinaryAlarm(alarm, due) {
       adhanAudio.currentTime = 0;
       adhanAudio.play().then(
         () => { adhanPrimed = true; },
-        () => tonePlayer.playFallback({ loop: true, volume }),
+        () => {
+          if (generation === state.startGeneration && !state.finished) {
+            tonePlayer.playFallback({ loop: true, volume });
+          }
+        },
       );
     } else if (!tonePlayer.play(alarm.tone, { loop: true, volume })) {
       tonePlayer.playFallback({ loop: true, volume });
     }
-    alarmSoundCapTimer = setTimeout(stopAllAlarmSound, 5 * 60 * 1000);
   };
+  state.startAlarmSound = startAlarmSound;
   startAlarmSound();
 
-  let finished = false;
   const finish = (snoozeMinutes) => {
-    if (finished) return;
-    finished = true;
+    if (state.finished) return;
+    state.finished = true;
+    state.startGeneration += 1;
     stopAllAlarmSound();
     ringingAlarmId = null;
+    if (ringingAlarmState === state) ringingAlarmState = null;
     store.update((s) => {
       const target = s.alarms.find((a) => a.id === alarm.id);
       if (!target) return;
@@ -550,7 +656,7 @@ function fireOrdinaryAlarm(alarm, due) {
     syncBackgroundKeepAlive();
   };
 
-  const { close } = openSheet(title, [
+  const { close, sheet } = openSheet(title, [
     el('p', { class: 'center', style: 'font-size:1.6rem;font-weight:800;margin:0', text: alarm.time }),
     el('p', {
       class: 'center muted',
@@ -569,7 +675,7 @@ function fireOrdinaryAlarm(alarm, due) {
     el('div', { class: 'btn-row mt' }, [
       el('button', {
         class: 'btn btn-secondary', type: 'button', text: '🔊 تشغيل الصوت الآن',
-        onclick: () => startAlarmSound(),
+        onclick: () => startAlarmSound({ manual: true }),
       }),
     ]),
     el('div', { class: 'btn-row mt' }, [
@@ -583,6 +689,8 @@ function fireOrdinaryAlarm(alarm, due) {
       }),
     ]),
   ], { onClose: () => finish(0) });
+  state.sheet = sheet;
+  state.sheetBackdrop = sheet.parentElement;
 }
 
 function checkOrdinaryAlarms() {
@@ -591,6 +699,10 @@ function checkOrdinaryAlarms() {
   for (const alarm of store.state.alarms) {
     const due = dueAlarmOccurrence(alarm, now);
     if (due) {
+      // Mark ringing BEFORE persisting: the store update triggers
+      // syncBackgroundKeepAlive, which must not stop the live session
+      // in the instant before the tone starts.
+      ringingAlarmId = alarm.id;
       // Persist the dedupe key immediately so a reload cannot re-ring it;
       // stop/snooze then decide the alarm's next state.
       store.update((s) => {
