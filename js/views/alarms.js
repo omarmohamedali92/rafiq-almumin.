@@ -3,6 +3,7 @@ import {
   ALARM_TONES, WEEKDAYS, alarmRepeatLabel, defaultAlarm, nextAlarmOccurrence,
 } from '../alarms.js';
 import { switchInput, field, notificationPermissionLabel } from './prayer.js';
+import { formatClockTime } from '../time.js';
 
 function formatNext(alarm) {
   const next = nextAlarmOccurrence(alarm, new Date());
@@ -211,7 +212,7 @@ export function renderAlarms(ctx, root) {
     alarms.length
       ? el('section', { class: 'card' }, alarms.map((alarm) => el('div', { class: 'switch-row' }, [
           el('span', { class: 'grow' }, [
-            el('span', { style: 'font-size:1.35rem;font-weight:800', text: alarm.time }),
+            el('span', { style: 'font-size:1.35rem;font-weight:800', text: formatClockTime(alarm.time) }),
             el('br'),
             el('span', {
               class: 'small muted',
@@ -222,14 +223,14 @@ export function renderAlarms(ctx, root) {
           ]),
           el('button', {
             class: 'btn btn-ghost btn-small', type: 'button', text: 'تعديل',
-            'aria-label': `تعديل منبه ${alarm.time}`,
+            'aria-label': `تعديل منبه ${formatClockTime(alarm.time)}`,
             onclick: () => { editingId = alarm.id; drawForm(alarm); },
           }),
           el('button', {
             class: 'btn btn-ghost btn-small', type: 'button', text: 'حذف',
-            'aria-label': `حذف منبه ${alarm.time}`,
+            'aria-label': `حذف منبه ${formatClockTime(alarm.time)}`,
             onclick: () => confirmSheet('حذف المنبه',
-              `سيتم حذف منبه ${alarm.time}${alarm.label ? ` (${alarm.label})` : ''} نهائيًا.`,
+              `سيتم حذف منبه ${formatClockTime(alarm.time)}${alarm.label ? ` (${alarm.label})` : ''} نهائيًا.`,
               'حذف', () => {
                 store.update((s) => { s.alarms = s.alarms.filter((a) => a.id !== alarm.id); });
                 toast('تم حذف المنبه');
@@ -247,7 +248,7 @@ export function renderAlarms(ctx, root) {
             }
             toast(checked ? 'تم تفعيل المنبه' : 'تم إلغاء المنبه');
             ctx.rerender();
-          }, `تفعيل منبه ${alarm.time}`),
+          }, `تفعيل منبه ${formatClockTime(alarm.time)}`),
         ])))
       : el('section', { class: 'card' }, [
           el('p', { class: 'center muted', style: 'margin:0', text: 'لا توجد منبهات بعد. أضف أول منبه بالأسفل.' }),

@@ -1,6 +1,6 @@
 import { Store } from './store.js';
 import { createPrayerEngine, COUNTDOWN_PRAYERS } from './prayer.js';
-import { dateKeyInTz, msUntilMidnightInTz, formatTimeInTz, addDaysToKey } from './time.js';
+import { dateKeyInTz, msUntilMidnightInTz, formatTimeInTz, formatClockTime, addDaysToKey } from './time.js';
 import { dueAlarmOccurrence, nextAlarmOccurrence, snoozeTime, ALARM_TONES } from './alarms.js';
 import { TonePlayer, TONE_FILES } from './tones.js';
 import { stopCounterSound } from './counter-sound.js';
@@ -561,7 +561,7 @@ function fireOrdinaryAlarm(alarm, due) {
   if (backgroundKeepAlive.desired) backgroundKeepAlive.resume();
   const toneName = ALARM_TONES.find((t) => t.id === alarm.tone)?.name || '';
   const title = `⏰ ${alarm.label || 'منبه'}`;
-  const body = `${alarm.time}${alarm.label ? ` — ${alarm.label}` : ''}`;
+  const body = `${formatClockTime(alarm.time)}${alarm.label ? ` — ${alarm.label}` : ''}`;
   showSystemNotification(title, body, `alarm-${alarm.id}`, true);
   vibrateDevice(true);
 
@@ -657,7 +657,7 @@ function fireOrdinaryAlarm(alarm, due) {
   };
 
   const { close, sheet } = openSheet(title, [
-    el('p', { class: 'center', style: 'font-size:1.6rem;font-weight:800;margin:0', text: alarm.time }),
+    el('p', { class: 'center', style: 'font-size:1.6rem;font-weight:800;margin:0', text: formatClockTime(alarm.time) }),
     el('p', {
       class: 'center muted',
       text: `${alarm.label ? `${alarm.label} • ` : ''}النغمة: ${toneName}${due.snoozed ? ' • بعد الغفوة' : ''}`,

@@ -67,6 +67,17 @@ export function formatTimeInTz(tz, date) {
   return fmt.format(date);
 }
 
+// 'HH:MM' (24h, as stored for alarms) -> 12-hour display with ص/م,
+// matching how prayer times are shown: '08:53' -> '8:53 ص'.
+export function formatClockTime(hhmm) {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || ''));
+  if (!match) return String(hhmm || '');
+  const hour = Number(match[1]) % 24;
+  const suffix = hour < 12 ? 'ص' : 'م';
+  const hour12 = hour % 12 || 12;
+  return `${hour12}:${match[2]} ${suffix}`;
+}
+
 export function formatGregorianAr(tz, date = new Date()) {
   return new Intl.DateTimeFormat('ar-SA-u-nu-latn', {
     timeZone: tz, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',

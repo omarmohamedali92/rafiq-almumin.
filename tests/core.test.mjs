@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
 
 import { createPrayerEngine, qiblaBearingFormula, METHODS } from '../js/prayer.js';
-import { dateKeyInTz, addDaysToKey, hijriParts, msUntilMidnightInTz, formatCountdownAr } from '../js/time.js';
+import { dateKeyInTz, addDaysToKey, hijriParts, msUntilMidnightInTz, formatCountdownAr, formatClockTime } from '../js/time.js';
 import {
   defaultState, migrate, Store, CITIES, COUNTRIES, nearestCity,
   suggestedMethodForCountry, isValidTimeZone, SCHEMA_VERSION,
@@ -563,7 +563,7 @@ test('alarm tone list is 15 file tones plus adhan; version visible', async () =>
     readFile(new URL('../package.json', import.meta.url), 'utf8'),
   ]);
   const version = JSON.parse(pkg).version;
-  assert.equal(version, '1.4.1');
+  assert.equal(version, '1.4.2');
   assert.ok(more.includes(`APP_VERSION = '${version}'`));
   assert.ok(more.includes('الإصدار ${APP_VERSION}'));
 });
@@ -851,7 +851,7 @@ test('reader: basmala heading, sticky surah name + prev/next, natural spacing', 
   assert.ok(css.includes('--header-h: calc(env(safe-area-inset-top, 0px)'));
   // Scrolled-to ayahs/basmala clear the header + sticky block.
   assert.ok(css.includes('scroll-margin-top: calc(var(--header-h)'));
-  assert.ok(sw.includes("zad-al-yawm-v25"));
+  assert.ok(sw.includes("zad-al-yawm-v26"));
 });
 
 test('qibla marker and needle geometry wraps across 0/360', () => {
@@ -912,7 +912,7 @@ test('qibla page: dark emerald dial, gold needle, guidance pill (v1.3.5)', async
   assert.ok(dialCss.includes('height: 38%'));
   assert.ok(dialCss.includes('transform-origin: 50% 100%'));
   assert.ok(css.includes('.btn-gold'));
-  assert.ok(sw.includes('zad-al-yawm-v25'));
+  assert.ok(sw.includes('zad-al-yawm-v26'));
 });
 
 test('adhkar references are Arabic only, citations preserved (v1.3.7)', async () => {
@@ -997,7 +997,7 @@ test('counter sound: soft tap, completion chime, undo, stop, no stacking', async
   assert.ok(view.includes("playCounterSound('undo'"));
   assert.ok(app.includes('stopCounterSound();'));
   assert.ok(sw.includes("'./js/counter-sound.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v25'));
+  assert.ok(sw.includes('zad-al-yawm-v26'));
 });
 
 test('background alarm mode: opt-in, 2h window, keep-alive lifecycle (v1.3.8)', async () => {
@@ -1098,7 +1098,7 @@ test('background alarm mode: opt-in, 2h window, keep-alive lifecycle (v1.3.8)', 
   assert.ok(app.includes('keepAliveSuppressed = true;'));
   assert.ok(app.includes('backgroundKeepAlive.suspend();'));
   assert.ok(sw.includes("'./js/background-audio.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v25'));
+  assert.ok(sw.includes('zad-al-yawm-v26'));
   const audioPrecache = sw.slice(sw.indexOf('AUDIO_PRECACHE'));
   assert.ok(audioPrecache.includes("'./assets/keepalive.wav'"));
   const corePrecache = sw.slice(sw.indexOf('CORE_PRECACHE'), sw.indexOf('AUDIO_CACHE'));
@@ -1172,4 +1172,11 @@ test('background alarm sound: rings through live keep-alive session (v1.4.0)', a
   assert.ok(view.includes('وضع الصامت'));
   assert.ok(view.includes('صوت إشعارات'));
   assert.ok(!index.includes('stop-audio-btn'), 'no floating stop button');
+});
+
+test('alarm time displays 12-hour with ص/م', () => {
+  assert.equal(formatClockTime('08:53'), '8:53 ص');
+  assert.equal(formatClockTime('20:53'), '8:53 م');
+  assert.equal(formatClockTime('00:05'), '12:05 ص');
+  assert.equal(formatClockTime('12:00'), '12:00 م');
 });
