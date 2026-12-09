@@ -2,7 +2,7 @@
 """Build data/adhkar.json from documented, MIT-licensed datasets.
 
 Sources (retrieved 2026-12-08; see README for licenses):
-- Morning/evening: a 24-item list supplied by the user on 2026-12-08,
+- Morning/evening: the app's selected 24-item list,
   stored in data/adhkar.json. This script preserves those two categories
   exactly as they are and never overwrites them.
 - After prayer / sleep / waking / travel / home / selected duas:
@@ -11,7 +11,7 @@ Sources (retrieved 2026-12-08; see README for licenses):
   from the dataset's own "notes" field ("Read Nx"), defaulting to 1
   where the dataset gives no count.
 
-Apart from preserving the user-supplied morning/evening list, no religious
+Apart from preserving the selected morning/evening list, no religious
 text, count, or reference is authored here; this script only selects,
 renames categories, and reshapes fields.
 """

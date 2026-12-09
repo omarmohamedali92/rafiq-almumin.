@@ -4,7 +4,7 @@
    successful visit. The full Quran text lives in
    IndexedDB (downloaded explicitly by the user); recitation audio is
    network-only on demand. Bump CACHE_VERSION on every release. */
-const CACHE_VERSION = 'zad-al-yawm-v24';
+const CACHE_VERSION = 'zad-al-yawm-v25';
 
 const CORE_PRECACHE = [
   './',
