@@ -139,6 +139,14 @@ export function renderAlarms(ctx, root) {
     store.update((s) => { s.settings.alarmVolume = Number(volumeRange.value); });
     toast('تم حفظ مستوى صوت المنبه');
   });
+  const readinessEl = el('p', {
+    style: 'margin:10px 0 0;font-weight:800',
+    text: ctx.backgroundSoundReadiness(),
+  });
+  const readinessTimer = setInterval(() => {
+    readinessEl.textContent = ctx.backgroundSoundReadiness();
+  }, 1000);
+  ctx.onCleanup(() => clearInterval(readinessTimer));
   root.append(
     el('h1', { class: 'view-title', text: '⏰ المنبهات' }),
     el('p', {
@@ -165,7 +173,7 @@ export function renderAlarms(ctx, root) {
           el('br'),
           el('span', {
             class: 'small muted',
-            text: 'استهلاك خفيف: يُبقي جلسة صوت شبه صامتة تعمل فقط عندما يكون المنبه القادم خلال ساعتين، فيقلّ احتمال تجميد الآيفون للتطبيق وهو في الخلفية. افتح التطبيق مرة داخل الساعتين قبل المنبه حتى يبدأ الوضع. قد يوقف صوت التطبيقات الأخرى أو يقطعه. يعمل والتطبيق في الخلفية، لا بعد إغلاقه تمامًا.',
+            text: 'استهلاك خفيف: يُبقي جلسة صوت شبه صامتة تعمل فقط عندما يكون المنبه القادم خلال ساعتين، ويشمل أيضًا أذان الصلاة قبل موعده بنحو 30 دقيقة. يُجهَّز صوت المنبه أو الأذان صامتًا قبل الموعد حتى يبدأ تلقائيًا في الخلفية دون أي إجراء منك. افتح التطبيق مرة داخل الساعتين قبل المنبه، أو داخل 30 دقيقة قبل الأذان، حتى يبدأ الوضع، وتأكد أن مؤشر الجاهزية بالأسفل يقول «جاهز ✓» قبل الخروج من التطبيق. قد يوقف صوت التطبيقات الأخرى أو يقطعه. يعمل والتطبيق في الخلفية، لا بعد إغلاقه تمامًا.',
           }),
         ]),
         switchInput(store.state.settings.alarmBackgroundMode === true, (checked) => {
@@ -177,6 +185,7 @@ export function renderAlarms(ctx, root) {
           ctx.rerender();
         }, 'وضع عمل المنبه في الخلفية'),
       ]),
+      readinessEl,
     ]),
     el('section', { class: 'card' }, [
       el('p', { style: 'margin:0;font-weight:800', text: 'إشعارات المنبه' }),

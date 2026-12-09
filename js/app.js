@@ -5,6 +5,9 @@ import { dueAlarmOccurrence, nextAlarmOccurrence, snoozeTime, ALARM_TONES } from
 import { TonePlayer, TONE_FILES } from './tones.js';
 import { stopCounterSound } from './counter-sound.js';
 import { BackgroundKeepAlive, shouldRunBackgroundKeepAlive } from './background-audio.js';
+import {
+  PrearmedAudio, ALARM_ARM_WINDOW_MS, PRAYER_ARM_WINDOW_MS, shouldArmAt,
+} from './prearmed-audio.js';
 import { el, toast, openSheet } from './ui.js';
 import { renderToday } from './views/today.js';
 import {
@@ -68,9 +71,101 @@ const backgroundKeepAlive = new BackgroundKeepAlive({
   onExternalStop: () => { keepAliveSuppressed = true; },
 });
 
+// Pre-armed WebAudio (see prearmed-audio.js): the alarm tone loops
+// silently and the adhan is scheduled before the event, so at fire
+// time only the gain is raised — no new play()/start() in the
+// background, which iOS was rejecting.
+const prearmedAudio = new PrearmedAudio({
+  onEnded: (key) => {
+    if (key === 'adhan') {
+      unregisterAudioSource('adhan');
+      syncBackgroundKeepAlive();
+    }
+  },
+});
+
+function nextPrayerAlert() {
+  const settings = store.state.settings;
+  const alerts = settings.alerts;
+  if (!alerts?.enabled || !alerts.sound) return null;
+  const now = Date.now();
+  const todayKey = dateKeyInTz(settings.city.tz, new Date(now));
+  let best = null;
+  for (const offset of [-1, 0, 1, 2]) {
+    const dateKey = addDaysToKey(todayKey, offset);
+    const times = engine.timesForDate(settings, dateKey);
+    for (const { id, name } of COUNTDOWN_PRAYERS) {
+      if (!alerts.prayers[id]) continue;
+      const at = times[id];
+      if (!Number.isFinite(at?.getTime())) continue;
+      const trigger = at.getTime() - alerts.minutesBefore * 60000;
+      if (trigger > now && (!best || trigger < best.trigger)) {
+        best = { id, name, at, trigger };
+      }
+    }
+  }
+  return best;
+}
+
+async function syncPrearmedAudio({ fromGesture = false } = {}) {
+  if (fromGesture) await prearmedAudio.unlock();
+  const settings = store.state.settings;
+  if (!settings.alarmBackgroundMode || keepAliveSuppressed) {
+    if (!prearmedAudio.isAudible('alarm')) prearmedAudio.stop('alarm');
+    if (!prearmedAudio.isAudible('adhan')) prearmedAudio.stop('adhan');
+    return;
+  }
+  const now = Date.now();
+  const volume = settings.alarmVolume;
+  if (!ringingAlarmId && !prearmedAudio.isAudible('alarm')) {
+    const next = nextEnabledAlarm();
+    if (next && shouldArmAt(next.at.getTime(), now, ALARM_ARM_WINDOW_MS)) {
+      const file = next.alarm.tone === 'adhan'
+        ? 'assets/adhan.mp3' : TONE_FILES[next.alarm.tone];
+      if (file) {
+        prearmedAudio.arm({
+          key: 'alarm', file, at: next.at.getTime(), loop: true, volume,
+        });
+      }
+    } else {
+      prearmedAudio.stop('alarm');
+    }
+  }
+  if (!prearmedAudio.isAudible('adhan')) {
+    const prayer = nextPrayerAlert();
+    if (prayer && shouldArmAt(prayer.trigger, now, PRAYER_ARM_WINDOW_MS)) {
+      prearmedAudio.arm({
+        key: 'adhan', file: 'assets/adhan.mp3',
+        at: prayer.trigger, loop: false, volume,
+      });
+    } else {
+      prearmedAudio.stop('adhan');
+    }
+  }
+}
+
+function backgroundSoundReadiness() {
+  const settings = store.state.settings;
+  if (!settings.alarmBackgroundMode) {
+    return 'صوت الخلفية: غير مفعّل — فعّل «وضع عمل المنبه في الخلفية»';
+  }
+  if (prearmedAudio.isReady('alarm') || prearmedAudio.isReady('adhan')) {
+    return 'صوت الخلفية: جاهز ✓';
+  }
+  const now = Date.now();
+  const next = nextEnabledAlarm();
+  const prayer = nextPrayerAlert();
+  const soon = (next && shouldArmAt(next.at.getTime(), now, ALARM_ARM_WINDOW_MS)) ||
+    (prayer && shouldArmAt(prayer.trigger, now, PRAYER_ARM_WINDOW_MS));
+  if (soon) return 'صوت الخلفية: غير جاهز — افتح التطبيق ودوس أي زر';
+  if (next || prayer) return 'صوت الخلفية: سيُجهَّز تلقائيًا قبل الموعد';
+  return 'صوت الخلفية: لا يوجد منبه أو أذان قادم';
+}
+
 function syncBackgroundKeepAlive({ fromGesture = false } = {}) {
   if (fromGesture) keepAliveSuppressed = false;
-  if (ringingAlarmId) {
+  if (ringingAlarmId || prearmedAudio.isAudible('alarm') ||
+      prearmedAudio.isAudible('adhan')) {
     // Never let the 2-hour window logic stop the session while an alarm
     // is ringing: at fire time the next occurrence is already tomorrow,
     // so shouldRun would say false and kill the live audio session
@@ -78,12 +173,16 @@ function syncBackgroundKeepAlive({ fromGesture = false } = {}) {
     if (backgroundKeepAlive.desired && !keepAliveSuppressed) {
       backgroundKeepAlive.resume();
     }
+    syncPrearmedAudio({ fromGesture });
     return backgroundKeepAlive.playing;
   }
-  const should = !keepAliveSuppressed &&
-    shouldRunBackgroundKeepAlive(store.state.settings, store.state.alarms);
+  const should = !keepAliveSuppressed && shouldRunBackgroundKeepAlive(
+    store.state.settings, store.state.alarms, Date.now(),
+    nextPrayerAlert()?.trigger ?? null,
+  );
   if (!should) {
     if (backgroundKeepAlive.desired) backgroundKeepAlive.stop();
+    syncPrearmedAudio({ fromGesture });
     return false;
   }
   backgroundKeepAlive.desired = true;
@@ -91,18 +190,23 @@ function syncBackgroundKeepAlive({ fromGesture = false } = {}) {
   // running underneath it: pausing it at fire time can collapse the
   // iOS audio session and get the tone's play() rejected (Omar's
   // background test: notification arrived, no sound at all).
-  if (activeAudioSources.size && !ringingAlarmId) {
+  if (activeAudioSources.size && !ringingAlarmId &&
+      !prearmedAudio.isAudible('adhan')) {
     backgroundKeepAlive.suspend();
+    syncPrearmedAudio({ fromGesture });
     return false;
   }
-  return backgroundKeepAlive.resume();
+  const resumed = backgroundKeepAlive.resume();
+  syncPrearmedAudio({ fromGesture });
+  return resumed;
 }
 
 function registerAudioSource(id, label, stop) {
   activeAudioSources.set(id, { label, stop });
   // Alarm tone/adhan registration must not suspend the keep-alive
   // before the tone is confirmed playing (see above).
-  if (!(ringingAlarmId && (id === 'tone' || id === 'adhan'))) {
+  if (!((ringingAlarmId && (id === 'tone' || id === 'adhan')) ||
+        (id === 'adhan' && prearmedAudio.isAudible('adhan')))) {
     backgroundKeepAlive.suspend();
   }
   return () => unregisterAudioSource(id);
@@ -119,6 +223,7 @@ function stopAllAudio() {
     ringingAlarmState.startGeneration += 1;
   }
   keepAliveSuppressed = true;
+  prearmedAudio.stopAll();
   backgroundKeepAlive.stop();
   const sources = [...activeAudioSources.values()];
   activeAudioSources.clear();
@@ -208,6 +313,7 @@ for (const eventName of ['pause', 'ended', 'error']) {
 }
 
 function stopAllAlarmSound() {
+  prearmedAudio.stop('alarm');
   backgroundKeepAlive.stopTone();
   tonePlayer.stop();
   adhanAudio.pause();
@@ -231,7 +337,13 @@ const ctx = {
   registerAudioSource,
   unregisterAudioSource,
   stopAllAudio,
+  backgroundSoundReadiness,
+  syncPrearmedAudio,
   playAdhan(manual = false, fallback = false) {
+    if (prearmedAudio.isAudible('adhan')) {
+      prearmedAudio.stop('adhan');
+      unregisterAudioSource('adhan');
+    }
     adhanAudio.muted = false;
     adhanAudio.volume = Math.min(1, store.state.settings.alarmVolume || 1);
     adhanAudio.currentTime = 0;
@@ -252,6 +364,10 @@ const ctx = {
   primeAlarmAudio,
   syncBackgroundKeepAlive,
   stopAdhan() {
+    if (prearmedAudio.isAudible('adhan')) {
+      prearmedAudio.stop('adhan');
+      unregisterAudioSource('adhan');
+    }
     adhanAudio.pause();
     adhanAudio.currentTime = 0;
     adhanAudio.loop = false;
@@ -411,6 +527,7 @@ function catchUpAlarmChecks() {
   checkPrayerAlert();
   checkOrdinaryAlarms();
   scheduleNextAlarmCheck();
+  syncPrearmedAudio();
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
@@ -490,7 +607,18 @@ function firePrayerAlert(prayer, minutesBefore, isTest = false) {
       }),
     ]),
   ]);
-  if (alerts.sound) ctx.playAdhan(false, true);
+  if (alerts.sound && !isTest &&
+      prearmedAudio.raise('adhan', store.state.settings.alarmVolume)) {
+    // Already scheduled/started silently in advance; raising the gain
+    // is the whole fire-time action, so it sounds in the background.
+    registerAudioSource('adhan', 'الأذان', () => {
+      prearmedAudio.stop('adhan');
+      unregisterAudioSource('adhan');
+    });
+  } else if (alerts.sound) {
+    if (!isTest) prearmedAudio.stop('adhan'); // cancel scheduled gain
+    ctx.playAdhan(false, true);
+  }
   if (!isTest) render(true);
 }
 
@@ -525,6 +653,7 @@ let ringingAlarmState = null; // { alarm, startAlarmSound, sheet, sheetBackdrop,
 
 // Is alarm sound genuinely audible right now (not merely attempted)?
 function isAlarmSoundActuallyPlaying() {
+  if (prearmedAudio.isAudible('alarm')) return true;
   if (backgroundKeepAlive.isTonePlaying) return true;
   if (tonePlayer.isSoundPlaying) return true;
   return Boolean(ringingAlarmState?.alarm.tone === 'adhan' &&
@@ -579,9 +708,11 @@ function fireOrdinaryAlarm(alarm, due) {
 
   // Ring the chosen tone repeatedly until stop/snooze (capped at 5 minutes
   // so a forgotten alarm does not sound forever). Primary route for
-  // automatic background sound: ring through the keep-alive element that
-  // is already playing (same live iOS audio session). Fallbacks: the
-  // primed TonePlayer element, then generated beeps; retry on return.
+  // automatic background sound: the tone was pre-armed silently before
+  // the alarm (see prearmed-audio.js), so fire time only raises its
+  // gain — no play()/start() for iOS to reject. Fallbacks: ring
+  // through the keep-alive element, the primed TonePlayer element,
+  // then generated beeps; retry on return is only a safety net.
   const startAlarmSound = async ({ manual = false } = {}) => {
     if (state.finished) return;
     if (manual) {
@@ -590,16 +721,48 @@ function fireOrdinaryAlarm(alarm, due) {
     }
     const generation = ++state.startGeneration;
     const volume = store.state.settings.alarmVolume;
-    if (!backgroundKeepAlive.isTonePlaying) stopAllAlarmSound();
-    clearTimeout(alarmSoundCapTimer);
-    alarmSoundCapTimer = setTimeout(() => {
-      // Cap reached: silence the sound; the sheet stays for stop/snooze
-      // and automatic retries must not restart it afterwards.
-      state.soundDeadline = Date.now();
-      stopAllAlarmSound();
-    }, Math.max(0, state.soundDeadline - Date.now()));
-
     const toneFile = alarm.tone === 'adhan' ? 'assets/adhan.mp3' : TONE_FILES[alarm.tone];
+    const armCapTimer = () => {
+      clearTimeout(alarmSoundCapTimer);
+      alarmSoundCapTimer = setTimeout(() => {
+        // Cap reached: silence the sound; the sheet stays for
+        // stop/snooze and retries must not restart it afterwards.
+        state.soundDeadline = Date.now();
+        stopAllAlarmSound();
+      }, Math.max(0, state.soundDeadline - Date.now()));
+    };
+    const ringPrearmed = () => {
+      registerAudioSource('tone', 'نغمة المنبه', () => {
+        prearmedAudio.stop('alarm');
+        unregisterAudioSource('tone');
+      });
+      armCapTimer();
+    };
+    if (prearmedAudio.raise('alarm', volume)) {
+      ringPrearmed();
+      return;
+    }
+    if (manual) await prearmedAudio.unlock();
+    if (generation !== state.startGeneration || state.finished) return;
+    if (toneFile && prearmedAudio.contextRunning) {
+      // Not armed in time (e.g. decode finished late): arm now while
+      // the context is already running, then raise the gain.
+      const armed = await prearmedAudio.arm({
+        key: 'alarm', file: toneFile, at: Date.now(), loop: true, volume,
+      });
+      if (generation !== state.startGeneration || state.finished) {
+        prearmedAudio.stop('alarm');
+        return;
+      }
+      if (armed && prearmedAudio.raise('alarm', volume)) {
+        ringPrearmed();
+        return;
+      }
+      prearmedAudio.stop('alarm'); // cancel any scheduled gain
+    }
+    if (!backgroundKeepAlive.isTonePlaying) stopAllAlarmSound();
+    armCapTimer();
+
     if (toneFile && backgroundKeepAlive.playing) {
       const rang = await backgroundKeepAlive.playToneOverSession(toneFile, volume);
       if (generation !== state.startGeneration || state.finished) {

@@ -96,12 +96,33 @@ export function alertsSection(ctx) {
     update((a) => { a.minutesBefore = Number(minutesSelect.value); }, 'تم تحديث وقت التنبيه');
   });
 
+  const readinessEl = el('p', {
+    style: 'margin:10px 0 0;font-weight:800',
+    text: ctx.backgroundSoundReadiness(),
+  });
+  const readinessTimer = setInterval(() => {
+    readinessEl.textContent = ctx.backgroundSoundReadiness();
+  }, 1000);
+  ctx.onCleanup(() => clearInterval(readinessTimer));
+
   return el('section', { class: 'card mt' }, [
     el('h2', { class: 'section-title', style: 'margin-top:0', text: '🔔 منبهات الصلاة' }),
     el('p', {
       class: 'small muted',
-      text: 'تنبيه عند حلول الوقت (أو قبله) أثناء فتح التطبيق أو عمله في الخلفية، مع إشعار نظام إن منحت الإذن. نسخة الويب لا تضمن التنبيه بعد إغلاق التطبيق تمامًا أو قفل الهاتف؛ ذلك يحتاج Web Push بخادم أو تطبيقًا أصليًا.',
+      text: 'تنبيه عند حلول الوقت (أو قبله) أثناء فتح التطبيق أو عمله في الخلفية، مع إشعار نظام إن منحت الإذن. لسماع الأذان تلقائيًا في الخلفية فعّل «وضع عمل المنبه في الخلفية» بالأسفل وافتح التطبيق مرة داخل 30 دقيقة قبل الموعد، وتأكد أن مؤشر الجاهزية يقول «جاهز ✓» قبل الخروج من التطبيق. نسخة الويب لا تضمن التنبيه بعد إغلاق التطبيق تمامًا أو قفل الهاتف؛ ذلك يحتاج Web Push بخادم أو تطبيقًا أصليًا.',
     }),
+    el('div', { class: 'switch-row' }, [
+      el('span', { style: 'font-weight:700', text: 'وضع عمل المنبه والأذان في الخلفية' }),
+      switchInput(store.state.settings.alarmBackgroundMode === true, (checked) => {
+        store.update((s) => { s.settings.alarmBackgroundMode = checked; });
+        ctx.syncBackgroundKeepAlive({ fromGesture: true });
+        toast(checked
+          ? 'تم تفعيل وضع عمل المنبه والأذان في الخلفية'
+          : 'تم إيقاف وضع عمل المنبه والأذان في الخلفية');
+        ctx.rerender();
+      }, 'وضع عمل المنبه والأذان في الخلفية'),
+    ]),
+    readinessEl,
     el('div', { class: 'switch-row' }, [
       el('span', { style: 'font-weight:700', text: 'تفعيل منبهات الصلاة' }),
       switchInput(alerts.enabled, (checked) => {

@@ -1,4 +1,4 @@
-// Opt-in background keep-alive for ordinary alarms.
+// Opt-in background keep-alive for ordinary alarms and prayer adhan.
 //
 // iOS suspends JavaScript timers in a backgrounded PWA, so an alarm set
 // for a few minutes ahead may not fire until the user re-enters the app.
@@ -23,16 +23,27 @@ export const KEEPALIVE_SRC = 'assets/keepalive.wav';
 // before the window starts, nothing can start the loop later, so the
 // user should open the app once within the window before relying on it.
 export const KEEPALIVE_WINDOW_MS = 2 * 60 * 60 * 1000;
+// Prayer adhan uses a shorter window to balance battery: the session
+// starts about 30 minutes before the alert (including minutes-before),
+// rather than running for hours between prayers.
+export const PRAYER_KEEPALIVE_WINDOW_MS = 30 * 60 * 1000;
 
-// Pure decision: run only when the user opted in AND the next ordinary
-// alarm (snooze counts) falls inside the keep-alive window.
-export function shouldRunBackgroundKeepAlive(settings, alarms, now = Date.now()) {
+// Pure decision: run only when the user opted in AND either the next
+// ordinary alarm (snooze counts) falls inside its 2-hour window, or
+// the next prayer alert (passed by the caller only when prayer alerts
+// and adhan sound are enabled) falls inside its 30-minute window.
+export function shouldRunBackgroundKeepAlive(
+  settings, alarms, now = Date.now(), nextPrayerAlertAt = null,
+) {
   if (!settings?.alarmBackgroundMode) return false;
+  if (Number.isFinite(nextPrayerAlertAt) &&
+      nextPrayerAlertAt > now &&
+      nextPrayerAlertAt - now <= PRAYER_KEEPALIVE_WINDOW_MS) return true;
   if (!Array.isArray(alarms)) return false;
   const nowDate = new Date(now);
   return alarms.some((alarm) => {
     const at = nextAlarmOccurrence(alarm, nowDate);
-    return at && at.getTime() - now <= KEEPALIVE_WINDOW_MS;
+    return at && at.getTime() > now && at.getTime() - now <= KEEPALIVE_WINDOW_MS;
   });
 }
 
@@ -85,7 +96,7 @@ export class BackgroundKeepAlive {
       if (state === 'playing' && typeof this.MediaMetadataCtor === 'function') {
         this.mediaSession.metadata = new this.MediaMetadataCtor({
           title: 'رفيق المؤمن',
-          artist: 'وضع عمل المنبه في الخلفية',
+          artist: 'وضع عمل المنبه والأذان في الخلفية',
           album: 'المنبهات العادية',
         });
       }

@@ -18,7 +18,12 @@ import { TONE_FILES, TonePlayer } from '../js/tones.js';
 import { CounterSound } from '../js/counter-sound.js';
 import {
   BackgroundKeepAlive, shouldRunBackgroundKeepAlive, KEEPALIVE_SRC, KEEPALIVE_WINDOW_MS,
+  PRAYER_KEEPALIVE_WINDOW_MS,
 } from '../js/background-audio.js';
+import {
+  PrearmedAudio, ALARM_ARM_WINDOW_MS, PRAYER_ARM_WINDOW_MS,
+  NEAR_ZERO_GAIN, shouldArmAt,
+} from '../js/prearmed-audio.js';
 import {
   citySourceDescription, compassHeadingFromEvent, geolocationErrorMessage,
   headingDifference, qiblaMarkerPosition, resolveCurrentPlace, smoothHeading,
@@ -563,7 +568,7 @@ test('alarm tone list is 15 file tones plus adhan; version visible', async () =>
     readFile(new URL('../package.json', import.meta.url), 'utf8'),
   ]);
   const version = JSON.parse(pkg).version;
-  assert.equal(version, '1.4.2');
+  assert.equal(version, '1.4.3');
   assert.ok(more.includes(`APP_VERSION = '${version}'`));
   assert.ok(more.includes('الإصدار ${APP_VERSION}'));
 });
@@ -851,7 +856,7 @@ test('reader: basmala heading, sticky surah name + prev/next, natural spacing', 
   assert.ok(css.includes('--header-h: calc(env(safe-area-inset-top, 0px)'));
   // Scrolled-to ayahs/basmala clear the header + sticky block.
   assert.ok(css.includes('scroll-margin-top: calc(var(--header-h)'));
-  assert.ok(sw.includes("zad-al-yawm-v26"));
+  assert.ok(sw.includes("zad-al-yawm-v27"));
 });
 
 test('qibla marker and needle geometry wraps across 0/360', () => {
@@ -912,7 +917,7 @@ test('qibla page: dark emerald dial, gold needle, guidance pill (v1.3.5)', async
   assert.ok(dialCss.includes('height: 38%'));
   assert.ok(dialCss.includes('transform-origin: 50% 100%'));
   assert.ok(css.includes('.btn-gold'));
-  assert.ok(sw.includes('zad-al-yawm-v26'));
+  assert.ok(sw.includes('zad-al-yawm-v27'));
 });
 
 test('adhkar references are Arabic only, citations preserved (v1.3.7)', async () => {
@@ -997,7 +1002,7 @@ test('counter sound: soft tap, completion chime, undo, stop, no stacking', async
   assert.ok(view.includes("playCounterSound('undo'"));
   assert.ok(app.includes('stopCounterSound();'));
   assert.ok(sw.includes("'./js/counter-sound.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v26'));
+  assert.ok(sw.includes('zad-al-yawm-v27'));
 });
 
 test('background alarm mode: opt-in, 2h window, keep-alive lifecycle (v1.3.8)', async () => {
@@ -1098,7 +1103,7 @@ test('background alarm mode: opt-in, 2h window, keep-alive lifecycle (v1.3.8)', 
   assert.ok(app.includes('keepAliveSuppressed = true;'));
   assert.ok(app.includes('backgroundKeepAlive.suspend();'));
   assert.ok(sw.includes("'./js/background-audio.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v26'));
+  assert.ok(sw.includes('zad-al-yawm-v27'));
   const audioPrecache = sw.slice(sw.indexOf('AUDIO_PRECACHE'));
   assert.ok(audioPrecache.includes("'./assets/keepalive.wav'"));
   const corePrecache = sw.slice(sw.indexOf('CORE_PRECACHE'), sw.indexOf('AUDIO_CACHE'));
@@ -1179,4 +1184,137 @@ test('alarm time displays 12-hour with ص/م', () => {
   assert.equal(formatClockTime('20:53'), '8:53 م');
   assert.equal(formatClockTime('00:05'), '12:05 ص');
   assert.equal(formatClockTime('12:00'), '12:00 م');
+});
+
+
+test('pre-armed background sound: alarm gain raise and scheduled adhan (v1.4.3)', async () => {
+  const made = { gains: [], sources: [] };
+  class FakePrearmedContext {
+    constructor() {
+      this.state = 'suspended'; this.currentTime = 100;
+      this.sampleRate = 44100; this.destination = {};
+    }
+    async resume() { this.state = 'running'; }
+    createGain() {
+      const node = {
+        gain: {
+          value: 1, events: [],
+          setValueAtTime(v, t) { this.value = v; this.events.push(['set', v, t]); },
+          linearRampToValueAtTime(v, t) { this.events.push(['ramp', v, t]); },
+          cancelScheduledValues(t) { this.events.push(['cancel', t]); },
+        },
+        connect: (n) => n, disconnect() {},
+      };
+      made.gains.push(node);
+      return node;
+    }
+    createBufferSource() {
+      const source = {
+        buffer: null, loop: false, onended: null,
+        startCalls: [], stopCalls: 0,
+        connect: (n) => n, disconnect() {},
+        start(t = 0) { this.startCalls.push(t); },
+        stop() { this.stopCalls += 1; },
+      };
+      made.sources.push(source);
+      return source;
+    }
+    createBuffer(channels, length) {
+      return { duration: 1, getChannelData: () => new Float32Array(length) };
+    }
+    async decodeAudioData() { return { duration: 42 }; }
+  }
+  const fetchFn = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+  let ended = [];
+  const prearmed = new PrearmedAudio({
+    AudioContextCtor: FakePrearmedContext, fetchFn,
+    onEnded: (key) => ended.push(key),
+  });
+  assert.equal(await prearmed.unlock(), true, 'gesture resumes context');
+
+  // Alarm: looping source already rendering silently before fire time.
+  const alarmAt = Date.now() + 120000;
+  assert.equal(await prearmed.arm({
+    key: 'alarm', file: TONE_FILES.beep, at: alarmAt, loop: true, volume: 0.8,
+  }), true);
+  assert.equal(prearmed.isReady('alarm'), true);
+  assert.equal(made.sources[0].loop, true);
+  assert.deepEqual(made.sources[0].startCalls, [0], 'started before the alarm');
+  assert.equal(made.gains[0].gain.value, NEAR_ZERO_GAIN, 'silent until fire time');
+  assert.ok(made.gains[0].gain.events.some(([kind, v]) => kind === 'ramp' && v === 0.8),
+    'gain raise scheduled on the audio clock');
+  // Fire time: gain only, no new start/play.
+  assert.equal(prearmed.raise('alarm', 0.8), true);
+  assert.deepEqual(made.sources[0].startCalls, [0], 'no start() at fire time');
+  assert.equal(made.gains[0].gain.value, 0.8);
+  assert.equal(prearmed.isAudible('alarm'), true);
+  prearmed.stop('alarm');
+  assert.equal(made.gains[0].gain.value, NEAR_ZERO_GAIN, 'stop lowers gain');
+  assert.equal(made.sources[0].stopCalls, 1);
+  assert.equal(prearmed.isArmed('alarm'), false);
+
+  // Adhan: scheduled in advance from its beginning, keeper loop runs.
+  const adhanAt = Date.now() + 60000;
+  assert.equal(await prearmed.arm({
+    key: 'adhan', file: 'assets/adhan.mp3', at: adhanAt, loop: false, volume: 1,
+  }), true);
+  assert.equal(prearmed.isReady('adhan'), true);
+  const adhanSource = made.sources[1]; // sources[2] is the silent keeper loop
+  assert.equal(made.sources[2].loop, true, 'keeper loop renders until adhan');
+  assert.equal(adhanSource.loop, false, 'adhan plays once, not looped');
+  assert.equal(adhanSource.startCalls.length, 1);
+  assert.ok(Math.abs(adhanSource.startCalls[0] - 160) < 1,
+    'adhan start scheduled ~60s ahead on the audio clock');
+  assert.equal(prearmed.raise('adhan', 1), true);
+  assert.equal(adhanSource.startCalls.length, 1, 'no start() at prayer time');
+  adhanSource.onended();
+  assert.deepEqual(ended, ['adhan']);
+  assert.equal(prearmed.isArmed('adhan'), false, 'released after adhan ends');
+
+  // Decode failure: not armed, caller falls back to element paths.
+  class BadDecodeContext extends FakePrearmedContext {
+    async decodeAudioData() { throw new Error('decode failed'); }
+  }
+  const broken = new PrearmedAudio({ AudioContextCtor: BadDecodeContext, fetchFn });
+  await broken.unlock();
+  assert.equal(await broken.arm({
+    key: 'alarm', file: TONE_FILES.beep, at: Date.now() + 60000, loop: true,
+  }), false);
+  assert.equal(broken.isArmed('alarm'), false);
+  assert.equal(broken.raise('alarm'), false);
+
+  // Arming windows + prayer keep-alive window.
+  const now = Date.now();
+  assert.equal(ALARM_ARM_WINDOW_MS, 15 * 60000);
+  assert.equal(PRAYER_ARM_WINDOW_MS, 30 * 60000);
+  assert.equal(shouldArmAt(now + 10 * 60000, now, ALARM_ARM_WINDOW_MS), true);
+  assert.equal(shouldArmAt(now + 20 * 60000, now, ALARM_ARM_WINDOW_MS), false);
+  assert.equal(shouldArmAt(now - 1000, now, ALARM_ARM_WINDOW_MS), false);
+  assert.equal(PRAYER_KEEPALIVE_WINDOW_MS, 30 * 60000);
+  assert.equal(shouldRunBackgroundKeepAlive(
+    { alarmBackgroundMode: true }, [], now, now + 20 * 60000), true,
+    'keep-alive covers prayer adhan within 30 minutes');
+  assert.equal(shouldRunBackgroundKeepAlive(
+    { alarmBackgroundMode: true }, [], now, now + 40 * 60000), false);
+  assert.equal(shouldRunBackgroundKeepAlive(
+    { alarmBackgroundMode: false }, [], now, now + 20 * 60000), false);
+
+  // Wiring: pre-armed raise for both, readiness indicator, precache.
+  const [app, alarmsView, prayerView, sw, index] = await Promise.all([
+    readFile(new URL('../js/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../js/views/alarms.js', import.meta.url), 'utf8'),
+    readFile(new URL('../js/views/prayer.js', import.meta.url), 'utf8'),
+    readFile(new URL('../sw.js', import.meta.url), 'utf8'),
+    readFile(new URL('../index.html', import.meta.url), 'utf8'),
+  ]);
+  assert.ok(app.includes("prearmedAudio.raise('alarm', volume)"));
+  assert.ok(app.includes("prearmedAudio.raise('adhan'"));
+  assert.ok(app.includes('صوت الخلفية: جاهز ✓'));
+  assert.ok(app.includes('silent: false'));
+  assert.ok(alarmsView.includes('ctx.backgroundSoundReadiness()'));
+  assert.ok(prayerView.includes('ctx.backgroundSoundReadiness()'));
+  assert.ok(prayerView.includes('وضع عمل المنبه والأذان في الخلفية'));
+  assert.ok(sw.includes("'./js/prearmed-audio.js'"));
+  assert.ok(sw.includes('zad-al-yawm-v27'));
+  assert.ok(!index.includes('stop-audio-btn'), 'no floating stop button');
 });
