@@ -4,7 +4,7 @@
    successful visit. The full Quran text lives in
    IndexedDB (downloaded explicitly by the user); recitation audio is
    network-only on demand. Bump CACHE_VERSION on every release. */
-const CACHE_VERSION = 'zad-al-yawm-v27';
+const CACHE_VERSION = 'zad-al-yawm-v28';
 
 const CORE_PRECACHE = [
   './',
@@ -68,7 +68,10 @@ self.addEventListener('install', (event) => {
   // shows an update prompt and the next open simply uses the new version.
   event.waitUntil((async () => {
     const core = await caches.open(CACHE_VERSION);
-    await core.addAll(CORE_PRECACHE);
+    // Bypass the HTTP cache: GitHub Pages serves assets with a
+    // max-age, so a plain addAll can fill the NEW cache with the
+    // PREVIOUS release's files and the update never appears.
+    await core.addAll(CORE_PRECACHE.map((url) => new Request(url, { cache: 'reload' })));
     const audio = await caches.open(AUDIO_CACHE);
     await Promise.allSettled(AUDIO_PRECACHE.map(async (url) => {
       if (!(await audio.match(url))) await audio.add(url);
