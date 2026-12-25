@@ -265,6 +265,10 @@ export function renderTasbih(ctx, root) {
     'سبحان الله وبحمده': 'أجرها: من قالها مائة مرة في يوم حُطّت خطاياه وإن كانت مثل زبد البحر (رواه البخاري ومسلم). وبلفظ «سبحان الله العظيم وبحمده» تُغرس له نخلة في الجنة (رواه الترمذي).',
     'لا إله إلا الله وحده لا شريك له، له الملك وله الحمد، وهو على كل شيء قدير': 'أجرها: من قالها مائة مرة في يوم كانت له عدل عشر رقاب، وكُتبت له مائة حسنة، ومُحيت عنه مائة سيئة، وكانت له حرزًا من الشيطان يومه ذلك حتى يمسي، ولم يأتِ أحد بأفضل مما جاء به إلا رجل عمل أكثر منه (رواه البخاري ومسلم).',
   };
+  const targets = {
+    'سبحان الله وبحمده': 100,
+    'لا إله إلا الله وحده لا شريك له، له الملك وله الحمد، وهو على كل شيء قدير': 100,
+  };
   const rewardEl = el('p', { class: 'center muted', style: 'line-height:1.9' });
   function drawReward() {
     const reward = rewards[labelSelect.value] || '';
@@ -304,9 +308,17 @@ export function renderTasbih(ctx, root) {
   const labelSelect = el('select', { class: 'input', 'aria-label': 'نص الذكر' },
     labels.map((l) => el('option', { value: l, text: l })));
   labelSelect.value = labels.includes(store.state.tasbih.label) ? store.state.tasbih.label : labels[0];
+  if (targets[labelSelect.value] && store.state.tasbih.target !== targets[labelSelect.value]) {
+    store.update((s) => { s.tasbih.target = targets[labelSelect.value]; });
+  }
   labelSelect.addEventListener('change', () => {
-    store.update((s) => { s.tasbih.label = labelSelect.value; });
+    store.update((s) => {
+      s.tasbih.label = labelSelect.value;
+      if (targets[labelSelect.value]) s.tasbih.target = targets[labelSelect.value];
+    });
+    targetInput.value = String(store.state.tasbih.target);
     drawReward();
+    draw();
   });
 
   const targetInput = el('input', {
