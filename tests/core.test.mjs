@@ -578,7 +578,7 @@ test('alarm tone list is 15 file tones plus adhan; version visible', async () =>
     readFile(new URL('../package.json', import.meta.url), 'utf8'),
   ]);
   const version = JSON.parse(pkg).version;
-  assert.equal(version, '1.4.11');
+  assert.equal(version, '1.4.12');
   assert.ok(more.includes(`APP_VERSION = '${version}'`));
   assert.ok(more.includes('الإصدار ${APP_VERSION}'));
 });
@@ -866,7 +866,7 @@ test('reader: basmala heading, sticky surah name + prev/next, natural spacing', 
   assert.ok(css.includes('--header-h: calc(env(safe-area-inset-top, 0px)'));
   // Scrolled-to ayahs/basmala clear the header + sticky block.
   assert.ok(css.includes('scroll-margin-top: calc(var(--header-h)'));
-  assert.ok(sw.includes("zad-al-yawm-v35"));
+  assert.ok(sw.includes("zad-al-yawm-v36"));
 });
 
 test('qibla marker and needle geometry wraps across 0/360', () => {
@@ -927,7 +927,7 @@ test('qibla page: dark emerald dial, gold needle, guidance pill (v1.3.5)', async
   assert.ok(dialCss.includes('height: 38%'));
   assert.ok(dialCss.includes('transform-origin: 50% 100%'));
   assert.ok(css.includes('.btn-gold'));
-  assert.ok(sw.includes('zad-al-yawm-v35'));
+  assert.ok(sw.includes('zad-al-yawm-v36'));
 });
 
 test('adhkar references are Arabic only, citations preserved (v1.3.7)', async () => {
@@ -1012,7 +1012,7 @@ test('counter sound: soft tap, completion chime, undo, stop, no stacking', async
   assert.ok(view.includes("playCounterSound('undo'"));
   assert.ok(app.includes('stopCounterSound();'));
   assert.ok(sw.includes("'./js/counter-sound.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v35'));
+  assert.ok(sw.includes('zad-al-yawm-v36'));
 });
 
 test('background alarm mode: opt-in, 2h window, keep-alive lifecycle (v1.3.8)', async () => {
@@ -1113,7 +1113,7 @@ test('background alarm mode: opt-in, 2h window, keep-alive lifecycle (v1.3.8)', 
   assert.ok(app.includes('keepAliveSuppressed = true;'));
   assert.ok(app.includes('backgroundKeepAlive.suspend();'));
   assert.ok(sw.includes("'./js/background-audio.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v35'));
+  assert.ok(sw.includes('zad-al-yawm-v36'));
   const audioPrecache = sw.slice(sw.indexOf('AUDIO_PRECACHE'));
   assert.ok(audioPrecache.includes("'./assets/keepalive.wav'"));
   const corePrecache = sw.slice(sw.indexOf('CORE_PRECACHE'), sw.indexOf('AUDIO_CACHE'));
@@ -1325,7 +1325,7 @@ test('pre-armed background sound: alarm gain raise and scheduled adhan (v1.4.3)'
   assert.ok(prayerView.includes('ctx.backgroundSoundReadiness()'));
   assert.ok(prayerView.includes('وضع عمل المنبه والأذان في الخلفية'));
   assert.ok(sw.includes("'./js/prearmed-audio.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v35'));
+  assert.ok(sw.includes('zad-al-yawm-v36'));
   assert.ok(sw.includes("new Request(url, { cache: 'reload' })"), 'precache bypasses HTTP cache so updates activate');
   assert.ok(!index.includes('stop-audio-btn'), 'no floating stop button');
 });
@@ -1520,7 +1520,7 @@ test('single adhan only: pending-arm cancel, guard, gesture stop (v1.4.9)', asyn
   assert.ok(app.includes('adhanGuard.isStopped'));
   assert.ok(app.includes("prearmedAudio.stopAll()"));
   assert.ok(sw.includes("'./js/adhan-guard.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v35'));
+  assert.ok(sw.includes('zad-al-yawm-v36'));
   assert.ok(!app.includes('stop-audio-btn'), 'no floating stop button');
 });
 
@@ -1622,7 +1622,7 @@ test('adhan on open: resume validation, priming, SW takeover (v1.4.10)', async (
     'rogue/stale adhan silenced');
   assert.ok(app.includes("addEventListener('controllerchange'"));
   assert.ok(app.includes('shouldReloadForServiceWorkerUpdate'));
-  assert.ok(sw.includes('zad-al-yawm-v35'));
+  assert.ok(sw.includes('zad-al-yawm-v36'));
   assert.ok(!app.includes('stop-audio-btn'), 'no floating stop button');
 });
 
@@ -1657,6 +1657,7 @@ test('analytics: endpoint configured, allowlist only, opt-out respected', async 
   let optedOut = false;
   const on = createAnalytics({
     endpoint: 'https://example.workers.dev/event', storage,
+    appVersion: '1.4.12',
     isOptedOut: () => optedOut,
     fetchFn: async (url, opts) => { sent.push([url, opts]); return { ok: true }; },
   });
@@ -1668,6 +1669,7 @@ test('analytics: endpoint configured, allowlist only, opt-out respected', async 
   const batch = JSON.parse(sent[0][1].body);
   assert.equal(batch.events.find((e) => e.type === 'tasbih').count, 100);
   assert.match(batch.deviceId, /^[A-Za-z0-9_-]{16,64}$/);
+  assert.equal(batch.appVersion, '1.4.12');
   assert.equal(on.queueSize(), 0);
 
   optedOut = true;

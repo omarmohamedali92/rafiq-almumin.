@@ -27,6 +27,7 @@ import {
 import { renderQuranHome, renderQuranReader } from './views/quran.js';
 import {
   renderMore, renderCalendar, renderAppearance, renderInstall, renderData, renderSources,
+  APP_VERSION,
 } from './views/more.js';
 
 window.__zadBooted = true;
@@ -40,7 +41,7 @@ store.onSaveError = () => {
 const engine = createPrayerEngine(window.adhan);
 // Anonymous aggregate statistics; inert (no network) until the
 // analytics endpoint is configured in js/analytics.js.
-initAnalytics(store);
+initAnalytics(store, APP_VERSION);
 
 const TABS = [
   { id: 'today', name: 'اليوم', icon: '🏠', route: '#/today' },

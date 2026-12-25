@@ -77,7 +77,9 @@ export function createAnalytics({
   setIntervalFn = null,
   addEventListenerFn = null,
   documentRef = null,
+  appVersion = '',
 } = {}) {
+  const version = /^\d+\.\d+\.\d+$/.test(appVersion) ? appVersion : '';
   const enabled = () => Boolean(endpoint) && !isOptedOut();
   let queue = loadQueue();
   let timer = null;
@@ -134,7 +136,11 @@ export function createAnalytics({
   }
 
   function buildBatch() {
-    return { deviceId: deviceId(), batchId: randomId(), events: queue };
+    return {
+      deviceId: deviceId(), batchId: randomId(),
+      ...(version ? { appVersion: version } : {}),
+      events: queue,
+    };
   }
 
   // Fire-and-forget. On failure the queue stays for the next flush;
@@ -206,8 +212,9 @@ export function createAnalytics({
 // App-wide singleton, wired in app.js with the store's opt-out setting.
 let singleton = null;
 
-export function initAnalytics(store) {
+export function initAnalytics(store, appVersion = '') {
   singleton = createAnalytics({
+    appVersion,
     isOptedOut: () => store?.state?.settings?.analyticsOptOut === true,
     storage: safeStorage('localStorage'),
     sessionStorageRef: safeStorage('sessionStorage'),

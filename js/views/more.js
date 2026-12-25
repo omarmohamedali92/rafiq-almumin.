@@ -3,7 +3,7 @@ import { dateKeyInTz, hijriParts, formatGregorianAr, parseDateKey } from '../tim
 import { field, switchInput } from './prayer.js';
 import { clearAnalyticsQueue } from '../analytics.js';
 
-export const APP_VERSION = '1.4.11';
+export const APP_VERSION = '1.4.12';
 
 export function renderMore(ctx, root) {
   const { store, go } = ctx;
