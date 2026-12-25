@@ -7,9 +7,12 @@ import { stopCounterSound } from './counter-sound.js';
 import { BackgroundKeepAlive, shouldRunBackgroundKeepAlive } from './background-audio.js';
 import {
   PrearmedAudio, ALARM_ARM_WINDOW_MS, PRAYER_ARM_WINDOW_MS, shouldArmAt,
-  ADHAN_LATE_TOLERANCE_MS, isTooLateToSound, isAdhanFile,
+  ADHAN_LATE_TOLERANCE_MS, ALARM_LATE_TOLERANCE_MS, isTooLateToSound, isAdhanFile,
 } from './prearmed-audio.js';
-import { AdhanGuard, shouldUnlockAudioFromGesture } from './adhan-guard.js';
+import {
+  AdhanGuard, shouldUnlockAudioFromGesture, isAdhanSessionValidOnResume,
+  shouldReloadForServiceWorkerUpdate,
+} from './adhan-guard.js';
 import { el, toast, openSheet } from './ui.js';
 import { renderToday } from './views/today.js';
 import {
@@ -91,6 +94,7 @@ let adhanSheetEl = null;
 // three holes; a user stop also poisons that prayer's key.
 const adhanGuard = new AdhanGuard();
 let activeAdhanKey = null;
+let lastResumeAt = 0; // last return-to-app moment (pageshow/focus/visible)
 
 function prayerAdhanKey(prayer) {
   return prayer ? `prayer:${prayer.id || prayer.name}:${prayer.at?.getTime?.()}` : null;
@@ -128,6 +132,81 @@ function stopAdhanEverywhere(key = null) {
   clearMediaSession();
   closeAdhanSheet();
 }
+
+// Hard rule (Omar, 2026-12-25): opening/returning to the app must
+// NEVER start or resume adhan sound outside prayer time. A frozen
+// page simply continues its element/context on reopen and no fire
+// handler runs, so every return validates the sounding adhan
+// against its trigger first. Stale or session-less adhan sound is
+// killed silently — no sheet, no toast. Returns true if it killed
+// something (callers then skip unlock/prime for that gesture).
+function validateAdhanOnResume({ resumeEvent = true } = {}) {
+  const now = Date.now();
+  if (resumeEvent) prearmedAudio.pruneStale(now, { onResume: true });
+  let killed = false;
+  const session = adhanGuard.active;
+  const sessionValid = isAdhanSessionValidOnResume(
+    session, now, ADHAN_LATE_TOLERANCE_MS);
+  // Only a genuine return judges a claimed session by trigger age:
+  // a tap minutes into a legitimately started foreground adhan must
+  // not silence it. Session-less rogue sound is always killed.
+  if (session && !sessionValid && resumeEvent) {
+    stopAdhanEverywhere();
+    killed = true;
+  }
+  if (!adhanGuard.isActive) {
+    // No valid session: any audible adhan route is rogue/frozen.
+    if (!adhanAudio.paused && !adhanAudio.ended && !adhanAudio.muted) {
+      stopAdhanEverywhere();
+      killed = true;
+    }
+    for (const key of ['adhan', 'alarm']) {
+      const info = prearmedAudio.slotInfo(key);
+      if (info && isAdhanFile(info.file) && prearmedAudio.isAudible(key)) {
+        prearmedAudio.stop(key);
+        if (key === 'adhan') armedPrayerAlert = null;
+        killed = true;
+      }
+    }
+    if (backgroundKeepAlive.isTonePlaying &&
+        isAdhanFile(backgroundKeepAlive.toneFile)) {
+      backgroundKeepAlive.stopTone();
+      killed = true;
+    }
+    if (killed) closeAdhanSheet();
+  } else {
+    // Valid session: silence any OTHER route that resumed alongside.
+    const source = adhanGuard.active.source;
+    if (source !== 'element' && source !== 'alarm-element' &&
+        !adhanAudio.paused && !adhanAudio.ended && !adhanAudio.muted) {
+      intentionalAdhanPause = true;
+      try { adhanAudio.pause(); } catch { /* ignore */ }
+      try { adhanAudio.currentTime = 0; } catch { /* ignore */ }
+      killed = true;
+    }
+    if (source !== 'prearmed-adhan' && prearmedAudio.isAudible('adhan')) {
+      prearmedAudio.stop('adhan');
+      killed = true;
+    }
+    if (source !== 'alarm' && backgroundKeepAlive.isTonePlaying &&
+        isAdhanFile(backgroundKeepAlive.toneFile)) {
+      backgroundKeepAlive.stopTone();
+      killed = true;
+    }
+  }
+  // Ordinary alarm past its 5-minute cap must not resume sounding.
+  if (ringingAlarmState && !ringingAlarmState.finished &&
+      now >= ringingAlarmState.soundDeadline &&
+      isAlarmSoundActuallyPlaying()) {
+    if (ringingAlarmState.adhanKey) {
+      adhanGuard.stop(ringingAlarmState.adhanKey);
+      if (activeAdhanKey === ringingAlarmState.adhanKey) activeAdhanKey = null;
+    }
+    stopAllAlarmSound();
+    killed = true;
+  }
+  return killed;
+}
 const prearmedAudio = new PrearmedAudio({
   onEnded: (key) => {
     if (key === 'adhan') {
@@ -146,8 +225,20 @@ const prearmedAudio = new PrearmedAudio({
   onAudible: (key) => {
     if (key === 'adhan') {
       const adhanKey = prayerAdhanKey(armedPrayerAlert) || 'prearmed-adhan';
+      const triggerAt = armedPrayerAlert?.trigger ?? null;
+      // Audible without a current prayer trigger (frozen slot that
+      // only continued on reopen): kill silently, no sheet, no sound.
+      if (!isAdhanSessionValidOnResume(
+        { triggerAt }, Date.now(), ADHAN_LATE_TOLERANCE_MS)) {
+        prearmedAudio.stop('adhan');
+        armedPrayerAlert = null;
+        return;
+      }
       if (adhanGuard.isStopped(adhanKey) ||
-          !adhanGuard.begin('prearmed-adhan', adhanKey)) {
+          !adhanGuard.begin('prearmed-adhan', adhanKey, {
+            triggerAt, startedAt: Date.now(),
+            toleranceMs: ADHAN_LATE_TOLERANCE_MS,
+          })) {
         // User already stopped this prayer, or another adhan route
         // is sounding: this one must not join in.
         prearmedAudio.stop('adhan');
@@ -161,8 +252,12 @@ const prearmedAudio = new PrearmedAudio({
           store.state.settings.alerts.minutesBefore);
       }
     } else if (key === 'alarm' && !ringingAlarmId) {
-      if (isAdhanFile(prearmedAudio.slotFile('alarm')) && adhanGuard.isActive) {
-        prearmedAudio.stop('alarm'); // never a second adhan
+      const info = prearmedAudio.slotInfo('alarm');
+      if (isAdhanFile(info?.file) &&
+          (adhanGuard.isActive ||
+           isTooLateToSound(info.at, Date.now(), ALARM_LATE_TOLERANCE_MS))) {
+        prearmedAudio.stop('alarm'); // never a second/late adhan
+        return;
       }
       checkOrdinaryAlarms(); // shows the ringing sheet with stop/snooze
     }
@@ -459,10 +554,19 @@ async function primeAdhanAudio() {
     await adhanAudio.play();
     intentionalAdhanPause = true;
     adhanAudio.pause();
-    adhanAudio.currentTime = 0;
-    adhanPrimed = true;
+    try { adhanAudio.currentTime = 0; } catch { /* ignore */ }
+    // Primed only once the element is confirmed paused. The element
+    // stays MUTED at volume 0 afterwards: unmuting here (the old
+    // finally block) could make a delayed play() audible outside
+    // prayer time. Only an explicit adhan start unmutes it.
+    if (adhanAudio.paused && !adhanGuard.isActive) adhanPrimed = true;
   } catch { /* will retry on the next gesture */ } finally {
-    adhanAudio.muted = false;
+    if (!adhanAudio.paused) {
+      intentionalAdhanPause = true;
+      try { adhanAudio.pause(); } catch { /* ignore */ }
+    }
+    adhanAudio.muted = true;
+    adhanAudio.volume = 0;
   }
 }
 
@@ -487,6 +591,12 @@ function unlockAudioFromGesture(event) {
   // button's click, and resuming a frozen context there made a
   // scheduled adhan audible right as Omar tapped stop — and
   // un-suppressed the keep-alive his stop was about to set.
+  // A return/tap first proves any sounding adhan belongs to a
+  // current prayer; a stale one is killed and this tap unlocks
+  // nothing.
+  if (validateAdhanOnResume({
+    resumeEvent: Date.now() - lastResumeAt < 15000,
+  })) return;
   const inSheet = Boolean(event?.target?.closest?.('.sheet, .sheet-backdrop'));
   if (!shouldUnlockAudioFromGesture({
     inSheet, adhanActive: adhanIsAudible(),
@@ -508,6 +618,23 @@ window.addEventListener('keydown', unlockAudioFromGesture);
 for (const eventName of ['play', 'playing']) {
   adhanAudio.addEventListener(eventName, () => {
     if (adhanAudio.muted) return; // priming cycle, not real adhan
+    const source = adhanGuard.active?.source;
+    if (source !== 'element' && source !== 'alarm-element') {
+      // Element sounding without a claimed adhan session (frozen
+      // page resuming, delayed priming play): silence it at once.
+      stopAdhanEverywhere();
+      return;
+    }
+    if (!isAdhanSessionValidOnResume(
+      adhanGuard.active, Date.now(), ADHAN_LATE_TOLERANCE_MS) &&
+        Date.now() - lastResumeAt < 10000) {
+      // Playback (re)starting right after a return to the app, for
+      // a trigger that is no longer current: frozen resume, kill.
+      // A legit foreground adhan is not cut by buffering events
+      // long after the last return.
+      stopAdhanEverywhere();
+      return;
+    }
     registerAudioSource('adhan', 'الأذان', () => stopAllAudio());
   });
 }
@@ -572,10 +699,15 @@ const ctx = {
   stopAllAudio,
   backgroundSoundReadiness,
   syncPrearmedAudio,
-  playAdhan(manual = false, fallback = false, key = 'manual-adhan') {
+  playAdhan(manual = false, fallback = false, key = 'manual-adhan', triggerAt = null) {
     // Claim the single-adhan lock first; if another route already
     // sounds, this start simply does not happen.
-    const token = adhanGuard.begin('element', key, { explicit: manual });
+    const token = adhanGuard.begin('element', key, {
+      explicit: manual,
+      triggerAt: manual ? Date.now() : (triggerAt ?? Date.now()),
+      startedAt: Date.now(),
+      toleranceMs: ADHAN_LATE_TOLERANCE_MS,
+    });
     if (!token) return false;
     activeAdhanKey = key;
     silenceAdhanSources(); // pre-armed slots, keep-alive tone, fallback
@@ -770,7 +902,9 @@ function scheduleMidnight() {
 // restore, window focus) checks due alarms at once instead of waiting
 // for the 15s interval. Dedupe keys keep this from ever re-ringing.
 function catchUpAlarmChecks() {
-  prearmedAudio.pruneStale(); // no late adhan/alarm on return
+  lastResumeAt = Date.now();
+  validateAdhanOnResume(); // opening/returning is silent outside prayer time
+  maybeReloadForServiceWorkerUpdate();
   if (ringingAlarmId) {
     // Already ringing (fired in the background): keep its sheet visible
     // and retry the sound if it never actually started. A prayer sheet
@@ -881,7 +1015,10 @@ function firePrayerAlert(prayer, minutesBefore, isTest = false) {
     return;
   }
   if (!isTest) {
-    const token = adhanGuard.begin('prearmed-adhan', adhanKey);
+    const token = adhanGuard.begin('prearmed-adhan', adhanKey, {
+      triggerAt: trigger, startedAt: Date.now(),
+      toleranceMs: ADHAN_LATE_TOLERANCE_MS,
+    });
     if (token && prearmedAudio.raise('adhan', settings.alarmVolume)) {
       // Already scheduled/started silently in advance; raising the
       // gain is the whole fire-time action.
@@ -894,7 +1031,7 @@ function firePrayerAlert(prayer, minutesBefore, isTest = false) {
     if (token) adhanGuard.end(token);
     prearmedAudio.stop('adhan'); // cancel scheduled gain/pending arm
   }
-  ctx.playAdhan(isTest, true, adhanKey);
+  ctx.playAdhan(isTest, true, adhanKey, trigger);
   if (!isTest) render(true);
 }
 
@@ -1004,8 +1141,10 @@ function fireOrdinaryAlarm(alarm, due) {
     // yields while a prayer/manual adhan is sounding.
     if (state.adhanKey) {
       if (!adhanGuard.isCurrent(state.adhanToken)) {
-        state.adhanToken = adhanGuard.begin('alarm', state.adhanKey,
-          { explicit: manual });
+        state.adhanToken = adhanGuard.begin('alarm', state.adhanKey, {
+          explicit: manual, triggerAt: due.at.getTime(),
+          startedAt: Date.now(), toleranceMs: ALARM_LATE_TOLERANCE_MS,
+        });
         if (!state.adhanToken) return;
         activeAdhanKey = state.adhanKey;
       }
@@ -1223,13 +1362,42 @@ store.subscribe(() => {
   syncBackgroundKeepAlive();
 });
 scheduleNextAlarmCheck();
+validateAdhanOnResume();
 syncBackgroundKeepAlive();
 setInterval(updateHeader, 30000);
 
-// Service worker: silent updates only. A new version activates in the
-// background (skipWaiting in sw.js) and is used from the next open; the
-// app never shows an update banner and never force-reloads the session.
+// Service worker updates: a new version activates in the background
+// (skipWaiting in sw.js), but skipWaiting + clients.claim do NOT
+// reload the live page — a backgrounded PWA can keep running old
+// JavaScript indefinitely, which is how adhan fixes failed to reach
+// Omar's session. When a new worker takes control of a page that
+// already had one, reload once (never while adhan/alarm sound is
+// active, at most once a minute, no banner).
+let swHadController = 'serviceWorker' in navigator &&
+  Boolean(navigator.serviceWorker.controller);
+let swUpdateReady = false;
+function maybeReloadForServiceWorkerUpdate() {
+  let lastReloadAt = 0;
+  try {
+    lastReloadAt = Number(sessionStorage.getItem('zad-sw-reload-at') || 0);
+  } catch { /* storage blocked */ }
+  if (!shouldReloadForServiceWorkerUpdate({
+    hadController: swHadController, updateReady: swUpdateReady,
+    audioActive: adhanIsAudible() || Boolean(ringingAlarmId),
+    lastReloadAt, nowMs: Date.now(),
+  })) return;
+  try {
+    sessionStorage.setItem('zad-sw-reload-at', String(Date.now()));
+  } catch { /* storage blocked */ }
+  location.reload();
+}
 if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!swHadController) { swHadController = true; return; }
+    swUpdateReady = true;
+    validateAdhanOnResume();
+    maybeReloadForServiceWorkerUpdate();
+  });
   window.addEventListener('load', async () => {
     try {
       const registration = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });

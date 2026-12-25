@@ -95,7 +95,10 @@ export class PrearmedAudio {
     if (!context) return false;
     // Cancel stale slots BEFORE resuming: resuming a frozen context
     // is exactly what would make a long-past adhan/alarm audible.
-    this.pruneStale();
+    // On resume even a slot confirmed on time is cancelled once its
+    // trigger is older than the tolerance: it froze mid-sound and
+    // must not continue at an arbitrary later time.
+    this.pruneStale(this.nowFn(), { onResume: true });
     if (context.state === 'suspended' || context.state === 'interrupted') {
       try { await context.resume(); } catch { /* retry on next gesture */ }
     }
@@ -105,19 +108,27 @@ export class PrearmedAudio {
 
   handleContextState() {
     if (!this.contextRunning) return;
-    this.pruneStale();
+    this.pruneStale(this.nowFn(), { onResume: true });
     this.checkAudible();
   }
 
   // Drop slots whose trigger passed long ago without playback ever
   // being confirmed audible on time (context was frozen), and slots
   // whose sound would already have ended. Returns stopped keys.
-  pruneStale(nowMs = this.nowFn()) {
+  pruneStale(nowMs = this.nowFn(), { onResume = false } = {}) {
     const stopped = [];
     for (const slot of [...this.slots.values()]) {
       const endedAt = !slot.loop && slot.duration > 0
         ? slot.at + slot.duration * 1000 : null;
-      if ((isTooLateToSound(slot.at, nowMs, slot.lateToleranceMs) &&
+      // Periodic prune keeps a confirmed on-time adhan playing in the
+      // foreground past the tolerance. Resume prune does not: a slot
+      // that froze and would only continue now, long after its
+      // trigger, is cancelled even if it once started on time. The
+      // same applies to a looping alarm tone past its 5-minute cap.
+      const staleOnResume = onResume &&
+        isTooLateToSound(slot.at, nowMs, slot.lateToleranceMs);
+      if (staleOnResume ||
+          (isTooLateToSound(slot.at, nowMs, slot.lateToleranceMs) &&
           !slot.confirmedOnTime) ||
           (endedAt !== null && nowMs > endedAt + slot.lateToleranceMs)) {
         this.stop(slot.key);
@@ -186,6 +197,15 @@ export class PrearmedAudio {
     return this.slots.get(key)?.file || this.pending.get(key)?.file || null;
   }
 
+  slotInfo(key) {
+    const slot = this.slots.get(key);
+    if (!slot) return null;
+    return {
+      file: slot.file, at: slot.at, loop: slot.loop,
+      audible: slot.audible, confirmedOnTime: slot.confirmedOnTime,
+    };
+  }
+
   // Silence every slot/pending arm carrying the adhan file, whichever
   // key it hides under (prayer slot or ordinary-alarm slot).
   stopAdhanSlots(exceptKey = null) {
@@ -244,7 +264,9 @@ export class PrearmedAudio {
     try {
       const context = this.ensureContext();
       if (!context) return false;
-      this.pruneStale();
+      // armNow may resume the context itself; resume-prune first so
+      // that resume cannot make a stale slot audible.
+      this.pruneStale(this.nowFn(), { onResume: true });
       if (cancelled()) return false;
       if (!this.contextRunning) {
         try { await context.resume(); } catch { /* checked below */ }

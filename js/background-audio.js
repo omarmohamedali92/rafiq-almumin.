@@ -65,6 +65,7 @@ export class BackgroundKeepAlive {
     this.suspended = false; // paused for real audio (adhan/tone/recitation)
     this.playing = false;
     this.tonePlaying = false; // alarm tone is ringing through this element
+    this.toneFile = null; // which file the tone route carries
     this.generation = 0; // invalidates stale async play() attempts
   }
 
@@ -188,18 +189,21 @@ export class BackgroundKeepAlive {
         // Stopped while the tone play() was pending: it may now be
         // sounding the loud tone — reset to the silent loop asset.
         this.tonePlaying = false;
+        this.toneFile = null;
         audio.src = this.src;
         audio.volume = 0.01;
         try { audio.pause(); } catch { /* ignore */ }
         return false;
       }
       this.tonePlaying = true;
+      this.toneFile = file;
       this.playing = true;
       this.setMediaSession('playing');
       return true;
     } catch {
       if (generation === this.generation) {
         this.tonePlaying = false;
+        this.toneFile = null;
         this.restoreKeepAliveLoop();
       }
       return false;
@@ -211,6 +215,7 @@ export class BackgroundKeepAlive {
     const audio = this.ensureAudio();
     if (!audio) return;
     this.tonePlaying = false;
+    this.toneFile = null;
     audio.src = this.src;
     audio.loop = true;
     audio.muted = false;
@@ -230,6 +235,7 @@ export class BackgroundKeepAlive {
     else if (this.audio && this.audio.src && !String(this.audio.src).endsWith(this.src)) {
       // A tone src was swapped in but playback had not confirmed:
       // reset so nothing loud can start later.
+      this.toneFile = null;
       this.audio.src = this.src;
       this.audio.volume = 0.01;
       try { this.audio.pause(); } catch { /* ignore */ }
@@ -265,6 +271,7 @@ export class BackgroundKeepAlive {
       // Reset to the keep-alive asset so a later start() is near-silent,
       // never a leftover loud alarm tone.
       this.tonePlaying = false;
+      this.toneFile = null;
       this.audio.src = this.src;
       this.audio.volume = 0.01;
     }

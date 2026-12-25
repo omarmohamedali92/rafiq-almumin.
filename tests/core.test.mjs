@@ -25,7 +25,10 @@ import {
   NEAR_ZERO_GAIN, shouldArmAt, isTooLateToSound,
   ADHAN_LATE_TOLERANCE_MS, ALARM_LATE_TOLERANCE_MS,
 } from '../js/prearmed-audio.js';
-import { AdhanGuard, shouldUnlockAudioFromGesture } from '../js/adhan-guard.js';
+import {
+  AdhanGuard, shouldUnlockAudioFromGesture, isAdhanSessionValidOnResume,
+  shouldReloadForServiceWorkerUpdate,
+} from '../js/adhan-guard.js';
 import {
   citySourceDescription, compassHeadingFromEvent, geolocationErrorMessage,
   headingDifference, qiblaMarkerPosition, resolveCurrentPlace, smoothHeading,
@@ -574,7 +577,7 @@ test('alarm tone list is 15 file tones plus adhan; version visible', async () =>
     readFile(new URL('../package.json', import.meta.url), 'utf8'),
   ]);
   const version = JSON.parse(pkg).version;
-  assert.equal(version, '1.4.9');
+  assert.equal(version, '1.4.10');
   assert.ok(more.includes(`APP_VERSION = '${version}'`));
   assert.ok(more.includes('الإصدار ${APP_VERSION}'));
 });
@@ -862,7 +865,7 @@ test('reader: basmala heading, sticky surah name + prev/next, natural spacing', 
   assert.ok(css.includes('--header-h: calc(env(safe-area-inset-top, 0px)'));
   // Scrolled-to ayahs/basmala clear the header + sticky block.
   assert.ok(css.includes('scroll-margin-top: calc(var(--header-h)'));
-  assert.ok(sw.includes("zad-al-yawm-v33"));
+  assert.ok(sw.includes("zad-al-yawm-v34"));
 });
 
 test('qibla marker and needle geometry wraps across 0/360', () => {
@@ -923,7 +926,7 @@ test('qibla page: dark emerald dial, gold needle, guidance pill (v1.3.5)', async
   assert.ok(dialCss.includes('height: 38%'));
   assert.ok(dialCss.includes('transform-origin: 50% 100%'));
   assert.ok(css.includes('.btn-gold'));
-  assert.ok(sw.includes('zad-al-yawm-v33'));
+  assert.ok(sw.includes('zad-al-yawm-v34'));
 });
 
 test('adhkar references are Arabic only, citations preserved (v1.3.7)', async () => {
@@ -1008,7 +1011,7 @@ test('counter sound: soft tap, completion chime, undo, stop, no stacking', async
   assert.ok(view.includes("playCounterSound('undo'"));
   assert.ok(app.includes('stopCounterSound();'));
   assert.ok(sw.includes("'./js/counter-sound.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v33'));
+  assert.ok(sw.includes('zad-al-yawm-v34'));
 });
 
 test('background alarm mode: opt-in, 2h window, keep-alive lifecycle (v1.3.8)', async () => {
@@ -1109,7 +1112,7 @@ test('background alarm mode: opt-in, 2h window, keep-alive lifecycle (v1.3.8)', 
   assert.ok(app.includes('keepAliveSuppressed = true;'));
   assert.ok(app.includes('backgroundKeepAlive.suspend();'));
   assert.ok(sw.includes("'./js/background-audio.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v33'));
+  assert.ok(sw.includes('zad-al-yawm-v34'));
   const audioPrecache = sw.slice(sw.indexOf('AUDIO_PRECACHE'));
   assert.ok(audioPrecache.includes("'./assets/keepalive.wav'"));
   const corePrecache = sw.slice(sw.indexOf('CORE_PRECACHE'), sw.indexOf('AUDIO_CACHE'));
@@ -1321,7 +1324,7 @@ test('pre-armed background sound: alarm gain raise and scheduled adhan (v1.4.3)'
   assert.ok(prayerView.includes('ctx.backgroundSoundReadiness()'));
   assert.ok(prayerView.includes('وضع عمل المنبه والأذان في الخلفية'));
   assert.ok(sw.includes("'./js/prearmed-audio.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v33'));
+  assert.ok(sw.includes('zad-al-yawm-v34'));
   assert.ok(sw.includes("new Request(url, { cache: 'reload' })"), 'precache bypasses HTTP cache so updates activate');
   assert.ok(!index.includes('stop-audio-btn'), 'no floating stop button');
 });
@@ -1516,6 +1519,108 @@ test('single adhan only: pending-arm cancel, guard, gesture stop (v1.4.9)', asyn
   assert.ok(app.includes('adhanGuard.isStopped'));
   assert.ok(app.includes("prearmedAudio.stopAll()"));
   assert.ok(sw.includes("'./js/adhan-guard.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v33'));
+  assert.ok(sw.includes('zad-al-yawm-v34'));
+  assert.ok(!app.includes('stop-audio-btn'), 'no floating stop button');
+});
+
+test('adhan on open: resume validation, priming, SW takeover (v1.4.10)', async () => {
+  const t0 = 1_700_000_000_000;
+  // No session / stale trigger / future trigger: invalid on resume.
+  assert.equal(isAdhanSessionValidOnResume(null, t0), false);
+  assert.equal(isAdhanSessionValidOnResume({ triggerAt: t0 - 82 * 60000 }, t0), false,
+    'Dhuhr adhan resuming at 14:30 is killed');
+  assert.equal(isAdhanSessionValidOnResume({ triggerAt: t0 + 60000 }, t0), false,
+    'future trigger must not sound yet');
+  // Current trigger and explicit foreground preview/test: valid.
+  assert.equal(isAdhanSessionValidOnResume({ triggerAt: t0 - 60000 }, t0), true);
+  assert.equal(isAdhanSessionValidOnResume(
+    { triggerAt: t0 - 3600000, explicit: true }, t0), true);
+  // Alarm-tone adhan uses its 5-minute tolerance.
+  assert.equal(isAdhanSessionValidOnResume(
+    { triggerAt: t0 - 4 * 60000, toleranceMs: 5 * 60000 }, t0), true);
+  assert.equal(isAdhanSessionValidOnResume(
+    { triggerAt: t0 - 6 * 60000, toleranceMs: 5 * 60000 }, t0), false);
+
+  // SW takeover reload: only with prior controller, never during
+  // sound, never in a loop.
+  assert.equal(shouldReloadForServiceWorkerUpdate({
+    hadController: true, updateReady: true, nowMs: t0,
+  }), true);
+  assert.equal(shouldReloadForServiceWorkerUpdate({
+    hadController: false, updateReady: true, nowMs: t0,
+  }), false, 'first install does not reload');
+  assert.equal(shouldReloadForServiceWorkerUpdate({
+    hadController: true, updateReady: true, audioActive: true, nowMs: t0,
+  }), false, 'never reload over sounding adhan/alarm');
+  assert.equal(shouldReloadForServiceWorkerUpdate({
+    hadController: true, updateReady: true, lastReloadAt: t0 - 1000, nowMs: t0,
+  }), false, 'no reload loop');
+
+  // Pre-armed slot confirmed on time, then frozen: periodic prune
+  // keeps it (foreground), resume prune cancels it.
+  class FakeCtx {
+    constructor() {
+      this.state = 'running'; this.currentTime = 100;
+      this.sampleRate = 44100; this.destination = {};
+    }
+    async resume() { this.state = 'running'; }
+    createGain() {
+      return { gain: { value: 1, setValueAtTime(v) { this.value = v; },
+        linearRampToValueAtTime() {}, cancelScheduledValues() {} },
+        connect: (n) => n, disconnect() {} };
+    }
+    createBufferSource() {
+      return { buffer: null, loop: false, onended: null,
+        connect: (n) => n, disconnect() {}, start() {}, stop() {} };
+    }
+    createBuffer(ch, len) {
+      return { duration: 1, getChannelData: () => new Float32Array(len) };
+    }
+    decodeAudioData() { return Promise.resolve({ duration: 240 }); }
+  }
+  const fetchFn = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+  let now = t0;
+  const pre = new PrearmedAudio({
+    AudioContextCtor: FakeCtx, fetchFn, nowFn: () => now,
+  });
+  const dhuhr = now + 60000;
+  assert.equal(await pre.arm({ key: 'adhan', file: 'assets/adhan.mp3', at: dhuhr }), true);
+  now = dhuhr + 30000;
+  pre.checkAudible(); // confirmed on time
+  assert.equal(pre.slotInfo('adhan').confirmedOnTime, true);
+  now = dhuhr + 10 * 60000; // froze, reopened long after
+  assert.deepEqual(pre.pruneStale(now), ['adhan'],
+    'ended long ago: periodic prune also drops it');
+  // Re-arm and confirm again, resume-prune inside the ended window.
+  const asr = now + 60000;
+  assert.equal(await pre.arm({ key: 'adhan', file: 'assets/adhan.mp3', at: asr }), true);
+  now = asr + 30000;
+  pre.checkAudible();
+  now = asr + 3 * 60000; // past 2-min tolerance, still within duration
+  assert.deepEqual(pre.pruneStale(now), [], 'foreground: kept playing');
+  assert.deepEqual(pre.pruneStale(now, { onResume: true }), ['adhan'],
+    'resume: frozen adhan cancelled despite on-time confirmation');
+  assert.equal(pre.isArmed('adhan'), false);
+
+  // Wiring: resume validation on every return path, priming never
+  // unmutes, rogue element playback killed, SW reload once.
+  const [app, sw] = await Promise.all([
+    readFile(new URL('../js/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../sw.js', import.meta.url), 'utf8'),
+  ]);
+  assert.ok(app.includes('function validateAdhanOnResume'));
+  assert.ok(app.includes('lastResumeAt = Date.now();'));
+  assert.ok(app.includes("addEventListener('pageshow', catchUpAlarmChecks)"));
+  assert.ok(app.includes('isAdhanSessionValidOnResume'));
+  const prime = app.slice(app.indexOf('async function primeAdhanAudio'),
+    app.indexOf('function nextEnabledAlarm'));
+  assert.ok(!prime.includes('muted = false'),
+    'priming can never unmute the element');
+  assert.ok(prime.includes('adhanAudio.muted = true'));
+  assert.ok(app.includes('stopAdhanEverywhere();'),
+    'rogue/stale adhan silenced');
+  assert.ok(app.includes("addEventListener('controllerchange'"));
+  assert.ok(app.includes('shouldReloadForServiceWorkerUpdate'));
+  assert.ok(sw.includes('zad-al-yawm-v34'));
   assert.ok(!app.includes('stop-audio-btn'), 'no floating stop button');
 });
