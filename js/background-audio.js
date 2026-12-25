@@ -137,7 +137,12 @@ export class BackgroundKeepAlive {
     if (attempt?.then) {
       attempt.then(
         () => {
-          if (generation !== this.generation) return;
+          if (generation !== this.generation) {
+            // Stopped while play() was pending: the element may have
+            // just started sounding — silence it, never leave it on.
+            if (!this.tonePlaying) { try { audio.pause(); } catch { /* ignore */ } }
+            return;
+          }
           this.playing = true;
           this.setMediaSession('playing');
         },
@@ -179,7 +184,15 @@ export class BackgroundKeepAlive {
       audio.volume = Math.max(0.05, Math.min(1, Number(volume) || 1));
       try { audio.currentTime = 0; } catch { /* not seekable yet */ }
       await audio.play?.();
-      if (generation !== this.generation) return false;
+      if (generation !== this.generation) {
+        // Stopped while the tone play() was pending: it may now be
+        // sounding the loud tone — reset to the silent loop asset.
+        this.tonePlaying = false;
+        audio.src = this.src;
+        audio.volume = 0.01;
+        try { audio.pause(); } catch { /* ignore */ }
+        return false;
+      }
       this.tonePlaying = true;
       this.playing = true;
       this.setMediaSession('playing');
@@ -212,7 +225,15 @@ export class BackgroundKeepAlive {
   }
 
   stopTone() {
+    ++this.generation; // cancel any pending playToneOverSession
     if (this.tonePlaying) this.restoreKeepAliveLoop();
+    else if (this.audio && this.audio.src && !String(this.audio.src).endsWith(this.src)) {
+      // A tone src was swapped in but playback had not confirmed:
+      // reset so nothing loud can start later.
+      this.audio.src = this.src;
+      this.audio.volume = 0.01;
+      try { this.audio.pause(); } catch { /* ignore */ }
+    }
   }
 
   // Pause while real audio (adhan, recitation, previews) plays so the

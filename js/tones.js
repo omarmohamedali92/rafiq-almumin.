@@ -215,6 +215,11 @@ export class TonePlayer {
           if (generation === this.generation) {
             this.unlocked = true;
             this.soundPlaying = true;
+          } else if (!this.playingTone) {
+            // Stopped while play() was pending and it just started:
+            // silence it instead of leaving a tone nobody can stop.
+            this.soundPlaying = false;
+            try { audio.pause(); } catch { /* ignore */ }
           }
         },
         () => this.handlePlaybackFailure(generation, { loop, volume, retriesLeft }),

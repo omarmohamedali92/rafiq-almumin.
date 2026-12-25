@@ -41,6 +41,10 @@ export function shouldArmAt(atMs, nowMs, windowMs) {
   return Number.isFinite(atMs) && atMs > nowMs && atMs - nowMs <= windowMs;
 }
 
+export function isAdhanFile(file) {
+  return typeof file === 'string' && file.endsWith('adhan.mp3');
+}
+
 function clampVolume(volume) {
   return Math.max(0.05, Math.min(1, Number(volume) || 1));
 }
@@ -61,7 +65,10 @@ export class PrearmedAudio {
     this.context = null;
     this.buffers = new Map(); // file -> Promise<AudioBuffer>
     this.slots = new Map(); // key -> armed slot
-    this.pending = new Map(); // key -> { signature, promise }
+    this.pending = new Map(); // key -> { signature, promise, file }
+    // Per-key generation: stop() bumps it, so an arm() still decoding
+    // when the user stops can never start sound afterwards.
+    this.generations = new Map();
     this.lastError = null;
   }
 
@@ -126,7 +133,14 @@ export class PrearmedAudio {
   checkAudible(nowMs = this.nowFn()) {
     this.pruneStale(nowMs);
     if (!this.contextRunning) return;
-    for (const slot of this.slots.values()) {
+    // Hard single-adhan invariant: if both slots somehow carry the
+    // adhan file and both reached their trigger, keep only the
+    // earliest and silence the other before notifying.
+    const audibleAdhans = [...this.slots.values()]
+      .filter((slot) => isAdhanFile(slot.file) && nowMs >= slot.at)
+      .sort((a, b) => a.at - b.at);
+    for (const extra of audibleAdhans.slice(1)) this.stop(extra.key);
+    for (const slot of [...this.slots.values()]) {
       if (nowMs < slot.at || slot.audibleNotified) continue;
       if (!isTooLateToSound(slot.at, nowMs, slot.lateToleranceMs)) {
         slot.confirmedOnTime = true;
@@ -168,6 +182,18 @@ export class PrearmedAudio {
     return Boolean(slot && (!file || slot.file === file));
   }
 
+  slotFile(key) {
+    return this.slots.get(key)?.file || this.pending.get(key)?.file || null;
+  }
+
+  // Silence every slot/pending arm carrying the adhan file, whichever
+  // key it hides under (prayer slot or ordinary-alarm slot).
+  stopAdhanSlots(exceptKey = null) {
+    for (const key of [...this.slots.keys(), ...this.pending.keys()]) {
+      if (key !== exceptKey && isAdhanFile(this.slotFile(key))) this.stop(key);
+    }
+  }
+
   isAudible(key) {
     const slot = this.slots.get(key);
     if (!slot || !this.contextRunning) return false;
@@ -199,8 +225,11 @@ export class PrearmedAudio {
     const pending = this.pending.get(key);
     if (pending?.signature === signature) return pending.promise;
 
-    const promise = this.armNow({ key, file, at, loop, volume, signature, lateToleranceMs });
-    this.pending.set(key, { signature, promise });
+    const generation = this.generations.get(key) || 0;
+    const promise = this.armNow({
+      key, file, at, loop, volume, signature, lateToleranceMs, generation,
+    });
+    this.pending.set(key, { signature, promise, file });
     try {
       return await promise;
     } finally {
@@ -208,23 +237,28 @@ export class PrearmedAudio {
     }
   }
 
-  async armNow({ key, file, at, loop, volume, signature, lateToleranceMs }) {
+  async armNow({ key, file, at, loop, volume, signature, lateToleranceMs, generation }) {
+    const cancelled = () =>
+      (this.generations.get(key) || 0) !== generation ||
+      (this.pending.get(key) && this.pending.get(key).signature !== signature);
     try {
       const context = this.ensureContext();
       if (!context) return false;
       this.pruneStale();
+      if (cancelled()) return false;
       if (!this.contextRunning) {
         try { await context.resume(); } catch { /* checked below */ }
       }
+      if (cancelled()) return false;
       const buffer = await this.decode(file);
-      // The event may have been changed/cancelled while decoding.
-      const pending = this.pending.get(key);
-      if (pending && pending.signature !== signature) return false;
+      // The event may have been changed/cancelled/stopped while
+      // decoding: a stop() during decode must win, always.
+      if (cancelled()) return false;
       const tolerance = lateToleranceMs ??
         (loop ? ALARM_LATE_TOLERANCE_MS : ADHAN_LATE_TOLERANCE_MS);
       if (isTooLateToSound(at, this.nowFn(), tolerance)) return false;
 
-      this.stop(key);
+      this.stopSlot(key);
       const gain = context.createGain();
       gain.gain.value = NEAR_ZERO_GAIN;
       gain.connect(context.destination);
@@ -260,7 +294,7 @@ export class PrearmedAudio {
         source.start(startAt);
         source.onended = () => {
           if (this.slots.get(key) !== slot) return;
-          this.stop(key);
+          this.stopSlot(key);
           this.onEnded?.(key);
         };
       }
@@ -322,6 +356,7 @@ export class PrearmedAudio {
       return false;
     }
     if (!this.contextRunning) return false;
+    if (isAdhanFile(slot.file)) this.stopAdhanSlots(key);
     if (nowMs >= slot.at) slot.confirmedOnTime = true;
     if (volume != null) slot.volume = clampVolume(volume);
     const now = this.context.currentTime;
@@ -336,7 +371,15 @@ export class PrearmedAudio {
     return true;
   }
 
+  // Public stop: also cancels any pending arm for the key, so sound
+  // cannot start after the user stopped it.
   stop(key) {
+    this.generations.set(key, (this.generations.get(key) || 0) + 1);
+    this.pending.delete(key);
+    return this.stopSlot(key);
+  }
+
+  stopSlot(key) {
     const slot = this.slots.get(key);
     if (!slot) return false;
     this.slots.delete(key);
@@ -356,6 +399,8 @@ export class PrearmedAudio {
   }
 
   stopAll() {
-    for (const key of [...this.slots.keys()]) this.stop(key);
+    for (const key of [...this.slots.keys(), ...this.pending.keys()]) {
+      this.stop(key);
+    }
   }
 }
