@@ -21,6 +21,7 @@ export const QURAN_SOURCE = {
 export const RECITERS = [
   { id: 'Alafasy_128kbps', name: 'مشاري راشد العفاسي' },
   { id: 'Husary_128kbps', name: 'محمود خليل الحصري' },
+  { id: 'Husary_Muallim_128kbps', name: 'محمود خليل الحصري (المصحف المعلم للأطفال)' },
   { id: 'Abdul_Basit_Murattal_192kbps', name: 'عبد الباسط عبد الصمد (مرتل)' },
   { id: 'Minshawy_Murattal_128kbps', name: 'محمد صديق المنشاوي (مرتل)' },
   { id: 'Fares_Abbad_64kbps', name: 'فارس عباد' },

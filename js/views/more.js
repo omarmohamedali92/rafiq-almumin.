@@ -2,7 +2,7 @@ import { el, toast, confirmSheet } from '../ui.js';
 import { dateKeyInTz, hijriParts, formatGregorianAr, parseDateKey } from '../time.js';
 import { field, switchInput } from './prayer.js';
 
-export const APP_VERSION = '1.4.6';
+export const APP_VERSION = '1.4.7';
 
 export function renderMore(ctx, root) {
   const { store, go } = ctx;
@@ -304,7 +304,7 @@ export const SOURCE_ENTRIES = [
   ],
   [
     'تلاوة القرآن',
-    'ملفات صوتية آيةً بآية من EveryAyah.com تُحمَّل عند الطلب فقط (العفاسي، الحصري، عبد الباسط، المنشاوي، فارس عباد). تحتاج إلى اتصال.',
+    'ملفات صوتية آيةً بآية من EveryAyah.com تُحمَّل عند الطلب فقط (العفاسي، الحصري، الحصري المعلم للأطفال، عبد الباسط، المنشاوي، فارس عباد). تحتاج إلى اتصال.',
     'https://everyayah.com',
   ],
   [

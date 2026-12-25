@@ -380,7 +380,7 @@ function sanitizeAlarms(state) {
 }
 
 const RECITER_IDS = [
-  'Alafasy_128kbps', 'Husary_128kbps',
+  'Alafasy_128kbps', 'Husary_128kbps', 'Husary_Muallim_128kbps',
   'Abdul_Basit_Murattal_192kbps', 'Minshawy_Murattal_128kbps', 'Fares_Abbad_64kbps',
 ];
 
