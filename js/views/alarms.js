@@ -4,6 +4,7 @@ import {
 } from '../alarms.js';
 import { switchInput, field, notificationPermissionLabel } from './prayer.js';
 import { formatClockTime } from '../time.js';
+import { trackEvent } from '../analytics.js';
 
 function formatNext(alarm) {
   const next = nextAlarmOccurrence(alarm, new Date());
@@ -108,6 +109,7 @@ export function renderAlarms(ctx, root) {
             });
             // Saving is a user gesture: unlock/preload the tone audio now
             // so the alarm can actually ring when its time comes.
+            if (!existing) trackEvent('alarm_created', '', 1);
             ctx.primeAlarmAudio(toneSelect.value);
             ctx.syncBackgroundKeepAlive({ fromGesture: true });
             toast('تم حفظ المنبه ✓');

@@ -7,6 +7,7 @@ import {
 } from '../quran.js';
 import { dateKeyInTz } from '../time.js';
 import { field } from './prayer.js';
+import { trackEvent } from '../analytics.js';
 
 // Kept for the whole SPA session so reopening a surah preserves the choice;
 // collapsed by default so the sticky bar never covers the Quran text.
@@ -327,6 +328,7 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
   }
   const startAyah = Math.max(1, Math.min(surah.ayahs, ayahNumber || 1));
   store.update((s) => { s.quran.lastRead = { surah: surahNumber, ayah: startAyah }; });
+  trackEvent('surah_open', String(surahNumber), 1);
   root.replaceChildren();
 
   root.append(
@@ -467,6 +469,7 @@ export async function renderQuranReader(ctx, root, surahNumber, ayahNumber) {
     }
     audio.dataset.ayah = String(selected);
     playBtn.textContent = '⏸ إيقاف';
+    trackEvent('recitation_play', `${surahNumber}:${store.state.settings.reciter}`, 1);
     playAyah(selected);
   });
   audio.addEventListener('ended', () => {

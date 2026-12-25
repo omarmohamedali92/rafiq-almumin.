@@ -6,6 +6,7 @@ import {
 import { dateKeyInTz } from '../time.js';
 import { playCounterSound } from '../counter-sound.js';
 import { field } from './prayer.js';
+import { trackEvent } from '../analytics.js';
 
 const CATEGORY_ICONS = {
   morning: '🌅', evening: '🌇', 'after-prayer': '🕌', sleep: '🌙',
@@ -205,6 +206,11 @@ function dhikrCard(ctx, category, item, todayKey, onChange) {
         count: next, volume: store.state.settings.alarmVolume,
       });
     }
+    if ((category.id === 'morning' || category.id === 'evening') &&
+        next > before &&
+        categoryProgress(store.state, category, todayKey).complete) {
+      trackEvent('adhkar_complete', category.id, 1);
+    }
     vibrate(next >= item.repeat ? [30, 60, 30] : 12);
     drawCount();
     onChange();
@@ -302,6 +308,8 @@ export function renderTasbih(ctx, root) {
     playCounterSound(next === target ? 'complete' : 'tap', {
       count: next, volume: store.state.settings.alarmVolume,
     });
+    // Aggregated client-side into deltas per dhikr; never one request per tap.
+    trackEvent('tasbih', labelSelect.value, 1);
     draw();
   });
 

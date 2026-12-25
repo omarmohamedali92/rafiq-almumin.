@@ -258,6 +258,7 @@ export function defaultState() {
       alerts: defaultAlerts(true),
       alarmVolume: 1, // 0.2 .. 1.5, ordinary-alarm + preview loudness
       alarmBackgroundMode: false, // opt-in near-silent keep-alive (see background-audio.js)
+      analyticsOptOut: false, // anonymous aggregate statistics (see analytics.js)
     },
     adhkar: {
       counts: {},
@@ -434,6 +435,7 @@ export function sanitize(state) {
   }
   s.settings.alarmVolume = clampNumber(s.settings.alarmVolume, 0.2, 1.5, 1);
   s.settings.alarmBackgroundMode = s.settings.alarmBackgroundMode === true;
+  s.settings.analyticsOptOut = s.settings.analyticsOptOut === true;
   sanitizeAlerts(s.settings);
   sanitizeAlarms(s);
   if (!Array.isArray(s.adhkar.favorites)) s.adhkar.favorites = [];

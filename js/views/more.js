@@ -1,8 +1,9 @@
 import { el, toast, confirmSheet } from '../ui.js';
 import { dateKeyInTz, hijriParts, formatGregorianAr, parseDateKey } from '../time.js';
 import { field, switchInput } from './prayer.js';
+import { clearAnalyticsQueue } from '../analytics.js';
 
-export const APP_VERSION = '1.4.10';
+export const APP_VERSION = '1.4.11';
 
 export function renderMore(ctx, root) {
   const { store, go } = ctx;
@@ -34,6 +35,22 @@ export function renderMore(ctx, root) {
       ]),
       el('span', { class: 'chev', 'aria-hidden': 'true', text: '‹' }),
     ])),
+    el('section', { class: 'card' }, [
+      el('h2', { class: 'section-title', style: 'margin-top:0', text: 'إحصاءات الاستخدام' }),
+      el('p', {
+        class: 'small muted',
+        text: 'قد يرسل التطبيق عدّادات مجمعة مجهولة (فتح التطبيق، التسبيحات، السور الأكثر فتحًا واستماعًا) لتحسينه، دون أي بيانات شخصية أو موقع. يمكنك إيقافها من هنا في أي وقت.',
+      }),
+      field('إرسال إحصاءات مجهولة', switchInput(
+        settings.analyticsOptOut !== true,
+        (checked) => {
+          store.update((s) => { s.settings.analyticsOptOut = !checked; });
+          if (!checked) clearAnalyticsQueue();
+          toast(checked ? 'تم تفعيل الإحصاءات المجهولة' : 'تم إيقاف الإحصاءات المجهولة');
+        },
+        'إرسال إحصاءات استخدام مجهولة',
+      )),
+    ]),
   );
 }
 
@@ -326,6 +343,11 @@ export const SOURCE_ENTRIES = [
     'نغمات المنبهات العادية',
     '15 نغمة ملفية مضمّنة محليًا تعمل دون إنترنت: منبه كلاسيكي، جرس ساعة ميكانيكي، صفارة منبه إلكترونية، منبه إلكتروني، رنين منبه، صياح ديك الصباح، صياح ديك صغير، بوق الاستيقاظ العسكري، جرس برج، هاتف قديم، جرس باب كلاسيكي، جرس باب إلكتروني، أجراس هواء هادئة، تغريد صباحي، إنذار قوي، إضافة إلى خيار الأذان. مصدرها Wikimedia Commons بتراخيص CC0/ملك عام/CC BY/CC BY-SA، وموثقة ملفًا ملفًا في data/tone-sources.json. لم تُضمّن نغمات موقع ringsignaler.net لأن شروطه تحظر النسخ التجاري وتقر بأنه لا يملك حقوق المحتوى، فلا يجوز إعادة توزيعها داخل التطبيق؛ ',
     'https://commons.wikimedia.org',
+  ],
+  [
+    'إحصاءات الاستخدام',
+    'قد يرسل التطبيق عدّادات مجمعة مجهولة لتحسينه (عدد مرات الفتح، التسبيحات، السور الأكثر فتحًا واستماعًا، إتمام الأذكار، إنشاء المنبهات)، دون أسماء أو مواقع أو أي بيانات شخصية، وبصمة الجهاز تتغير يوميًا فلا يمكن تتبّعه. يمكنك إيقافها من «المزيد ← إحصاءات الاستخدام».',
+    null,
   ],
   [
     'صوت الأذان',

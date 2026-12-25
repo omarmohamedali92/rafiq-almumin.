@@ -14,6 +14,7 @@ import {
   shouldReloadForServiceWorkerUpdate,
 } from './adhan-guard.js';
 import { el, toast, openSheet } from './ui.js';
+import { initAnalytics } from './analytics.js';
 import { renderToday } from './views/today.js';
 import {
   renderPrayer, renderMonth, renderQibla, renderCitySettings, renderPrayerSettings,
@@ -37,6 +38,9 @@ store.onSaveError = () => {
   toast('تعذّر حفظ البيانات على الجهاز (التخزين ممتلئ أو محظور). صدّر نسخة احتياطية من «المزيد».');
 };
 const engine = createPrayerEngine(window.adhan);
+// Anonymous aggregate statistics; inert (no network) until the
+// analytics endpoint is configured in js/analytics.js.
+initAnalytics(store);
 
 const TABS = [
   { id: 'today', name: 'اليوم', icon: '🏠', route: '#/today' },
