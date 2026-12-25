@@ -25,6 +25,17 @@
 export const ALARM_ARM_WINDOW_MS = 15 * 60 * 1000;
 export const PRAYER_ARM_WINDOW_MS = 30 * 60 * 1000;
 export const NEAR_ZERO_GAIN = 0.0001;
+// Never sound late: iOS can freeze the AudioContext (and its clock)
+// while backgrounded, so a source scheduled for 12:21 can otherwise
+// start audibly when the app is reopened at 13:43. If the trigger
+// passed by more than the tolerance before playback was confirmed
+// audible on time, the slot is cancelled silently instead.
+export const ADHAN_LATE_TOLERANCE_MS = 2 * 60 * 1000;
+export const ALARM_LATE_TOLERANCE_MS = 5 * 60 * 1000;
+
+export function isTooLateToSound(atMs, nowMs, toleranceMs) {
+  return Number.isFinite(atMs) && nowMs - atMs > toleranceMs;
+}
 
 export function shouldArmAt(atMs, nowMs, windowMs) {
   return Number.isFinite(atMs) && atMs > nowMs && atMs - nowMs <= windowMs;
@@ -39,10 +50,14 @@ export class PrearmedAudio {
     AudioContextCtor = globalThis.AudioContext || globalThis.webkitAudioContext,
     fetchFn = globalThis.fetch?.bind(globalThis),
     onEnded = null,
+    onAudible = null,
+    nowFn = () => Date.now(),
   } = {}) {
     this.AudioContextCtor = AudioContextCtor;
     this.fetchFn = fetchFn;
     this.onEnded = onEnded;
+    this.onAudible = onAudible;
+    this.nowFn = nowFn;
     this.context = null;
     this.buffers = new Map(); // file -> Promise<AudioBuffer>
     this.slots = new Map(); // key -> armed slot
@@ -55,6 +70,7 @@ export class PrearmedAudio {
     if (typeof this.AudioContextCtor !== 'function') return null;
     try {
       this.context = new this.AudioContextCtor();
+      this.context.onstatechange = () => this.handleContextState();
     } catch {
       return null;
     }
@@ -70,10 +86,55 @@ export class PrearmedAudio {
   async unlock() {
     const context = this.ensureContext();
     if (!context) return false;
+    // Cancel stale slots BEFORE resuming: resuming a frozen context
+    // is exactly what would make a long-past adhan/alarm audible.
+    this.pruneStale();
     if (context.state === 'suspended' || context.state === 'interrupted') {
       try { await context.resume(); } catch { /* retry on next gesture */ }
     }
+    this.checkAudible();
     return this.contextRunning;
+  }
+
+  handleContextState() {
+    if (!this.contextRunning) return;
+    this.pruneStale();
+    this.checkAudible();
+  }
+
+  // Drop slots whose trigger passed long ago without playback ever
+  // being confirmed audible on time (context was frozen), and slots
+  // whose sound would already have ended. Returns stopped keys.
+  pruneStale(nowMs = this.nowFn()) {
+    const stopped = [];
+    for (const slot of [...this.slots.values()]) {
+      const endedAt = !slot.loop && slot.duration > 0
+        ? slot.at + slot.duration * 1000 : null;
+      if ((isTooLateToSound(slot.at, nowMs, slot.lateToleranceMs) &&
+          !slot.confirmedOnTime) ||
+          (endedAt !== null && nowMs > endedAt + slot.lateToleranceMs)) {
+        this.stop(slot.key);
+        stopped.push(slot.key);
+      }
+    }
+    return stopped;
+  }
+
+  // Mark slots that have become audible (scheduled start reached
+  // while the context runs) and notify once, so the UI can show its
+  // in-context stop control even without a JS fire-time handler.
+  checkAudible(nowMs = this.nowFn()) {
+    this.pruneStale(nowMs);
+    if (!this.contextRunning) return;
+    for (const slot of this.slots.values()) {
+      if (nowMs < slot.at || slot.audibleNotified) continue;
+      if (!isTooLateToSound(slot.at, nowMs, slot.lateToleranceMs)) {
+        slot.confirmedOnTime = true;
+      }
+      slot.audible = true;
+      slot.audibleNotified = true;
+      this.onAudible?.(slot.key);
+    }
   }
 
   async decode(file) {
@@ -109,7 +170,13 @@ export class PrearmedAudio {
 
   isAudible(key) {
     const slot = this.slots.get(key);
-    return Boolean(slot?.audible && this.contextRunning);
+    if (!slot || !this.contextRunning) return false;
+    const nowMs = this.nowFn();
+    if (!slot.loop && slot.duration > 0 &&
+        nowMs > slot.at + slot.duration * 1000) return false;
+    // A scheduled adhan becomes audible at `at` even if no JS
+    // fire-time handler ran to call raise().
+    return Boolean(slot.audible || nowMs >= slot.at);
   }
 
   isReady(key) {
@@ -119,8 +186,9 @@ export class PrearmedAudio {
   // Arm one slot. Alarm tones loop silently from now; the adhan is
   // scheduled to start at `at`. Returns true only when the buffer is
   // decoded, the source is started/scheduled, and the context runs.
-  async arm({ key, file, at, loop = false, volume = 1 }) {
+  async arm({ key, file, at, loop = false, volume = 1, lateToleranceMs = null }) {
     if (!key || !file || !Number.isFinite(at)) return false;
+    this.pruneStale();
     const signature = `${file}|${at}|${loop ? 1 : 0}`;
     const existing = this.slots.get(key);
     if (existing?.signature === signature) {
@@ -131,7 +199,7 @@ export class PrearmedAudio {
     const pending = this.pending.get(key);
     if (pending?.signature === signature) return pending.promise;
 
-    const promise = this.armNow({ key, file, at, loop, volume, signature });
+    const promise = this.armNow({ key, file, at, loop, volume, signature, lateToleranceMs });
     this.pending.set(key, { signature, promise });
     try {
       return await promise;
@@ -140,10 +208,11 @@ export class PrearmedAudio {
     }
   }
 
-  async armNow({ key, file, at, loop, volume, signature }) {
+  async armNow({ key, file, at, loop, volume, signature, lateToleranceMs }) {
     try {
       const context = this.ensureContext();
       if (!context) return false;
+      this.pruneStale();
       if (!this.contextRunning) {
         try { await context.resume(); } catch { /* checked below */ }
       }
@@ -151,7 +220,9 @@ export class PrearmedAudio {
       // The event may have been changed/cancelled while decoding.
       const pending = this.pending.get(key);
       if (pending && pending.signature !== signature) return false;
-      if (at <= Date.now() - 1000 && !loop) return false;
+      const tolerance = lateToleranceMs ??
+        (loop ? ALARM_LATE_TOLERANCE_MS : ADHAN_LATE_TOLERANCE_MS);
+      if (isTooLateToSound(at, this.nowFn(), tolerance)) return false;
 
       this.stop(key);
       const gain = context.createGain();
@@ -167,6 +238,8 @@ export class PrearmedAudio {
         key, file, at, loop: Boolean(loop), signature,
         volume: clampVolume(volume), source, gain,
         keeper: null, keeperGain: null, audible: false,
+        lateToleranceMs: tolerance, confirmedOnTime: false,
+        audibleNotified: false,
         duration: Number(buffer.duration) || 0,
       };
       this.slots.set(key, slot);
@@ -181,7 +254,7 @@ export class PrearmedAudio {
         // from the first word. A near-silent keeper loop keeps the
         // audio graph rendering until then.
         slot.keeper = this.makeKeeper(context);
-        const delaySeconds = Math.max(0, (at - Date.now()) / 1000);
+        const delaySeconds = Math.max(0, (at - this.nowFn()) / 1000);
         const startAt = context.currentTime + delaySeconds;
         gain.gain.setValueAtTime(slot.volume, startAt);
         source.start(startAt);
@@ -224,7 +297,7 @@ export class PrearmedAudio {
   scheduleGain(slot) {
     const context = this.context;
     if (!context || !slot.loop) return;
-    const delaySeconds = Math.max(0, (slot.at - Date.now()) / 1000);
+    const delaySeconds = Math.max(0, (slot.at - this.nowFn()) / 1000);
     const fireAt = context.currentTime + delaySeconds;
     const param = slot.gain.gain;
     param.cancelScheduledValues?.(context.currentTime);
@@ -241,13 +314,25 @@ export class PrearmedAudio {
   // Fire-time action: raise gain only. No play(), no source.start().
   raise(key, volume = null) {
     const slot = this.slots.get(key);
-    if (!slot || !this.contextRunning) return false;
+    if (!slot) return false;
+    const nowMs = this.nowFn();
+    if (isTooLateToSound(slot.at, nowMs, slot.lateToleranceMs) &&
+        !slot.confirmedOnTime) {
+      this.stop(key); // never sound late
+      return false;
+    }
+    if (!this.contextRunning) return false;
+    if (nowMs >= slot.at) slot.confirmedOnTime = true;
     if (volume != null) slot.volume = clampVolume(volume);
     const now = this.context.currentTime;
     const param = slot.gain.gain;
     param.cancelScheduledValues?.(now);
     param.setValueAtTime(slot.volume, now);
     slot.audible = true;
+    if (nowMs >= slot.at && !slot.audibleNotified) {
+      slot.audibleNotified = true;
+      this.onAudible?.(key);
+    }
     return true;
   }
 

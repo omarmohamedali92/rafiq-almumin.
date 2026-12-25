@@ -22,7 +22,8 @@ import {
 } from '../js/background-audio.js';
 import {
   PrearmedAudio, ALARM_ARM_WINDOW_MS, PRAYER_ARM_WINDOW_MS,
-  NEAR_ZERO_GAIN, shouldArmAt,
+  NEAR_ZERO_GAIN, shouldArmAt, isTooLateToSound,
+  ADHAN_LATE_TOLERANCE_MS, ALARM_LATE_TOLERANCE_MS,
 } from '../js/prearmed-audio.js';
 import {
   citySourceDescription, compassHeadingFromEvent, geolocationErrorMessage,
@@ -572,7 +573,7 @@ test('alarm tone list is 15 file tones plus adhan; version visible', async () =>
     readFile(new URL('../package.json', import.meta.url), 'utf8'),
   ]);
   const version = JSON.parse(pkg).version;
-  assert.equal(version, '1.4.7');
+  assert.equal(version, '1.4.8');
   assert.ok(more.includes(`APP_VERSION = '${version}'`));
   assert.ok(more.includes('الإصدار ${APP_VERSION}'));
 });
@@ -860,7 +861,7 @@ test('reader: basmala heading, sticky surah name + prev/next, natural spacing', 
   assert.ok(css.includes('--header-h: calc(env(safe-area-inset-top, 0px)'));
   // Scrolled-to ayahs/basmala clear the header + sticky block.
   assert.ok(css.includes('scroll-margin-top: calc(var(--header-h)'));
-  assert.ok(sw.includes("zad-al-yawm-v31"));
+  assert.ok(sw.includes("zad-al-yawm-v32"));
 });
 
 test('qibla marker and needle geometry wraps across 0/360', () => {
@@ -921,7 +922,7 @@ test('qibla page: dark emerald dial, gold needle, guidance pill (v1.3.5)', async
   assert.ok(dialCss.includes('height: 38%'));
   assert.ok(dialCss.includes('transform-origin: 50% 100%'));
   assert.ok(css.includes('.btn-gold'));
-  assert.ok(sw.includes('zad-al-yawm-v31'));
+  assert.ok(sw.includes('zad-al-yawm-v32'));
 });
 
 test('adhkar references are Arabic only, citations preserved (v1.3.7)', async () => {
@@ -1006,7 +1007,7 @@ test('counter sound: soft tap, completion chime, undo, stop, no stacking', async
   assert.ok(view.includes("playCounterSound('undo'"));
   assert.ok(app.includes('stopCounterSound();'));
   assert.ok(sw.includes("'./js/counter-sound.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v31'));
+  assert.ok(sw.includes('zad-al-yawm-v32'));
 });
 
 test('background alarm mode: opt-in, 2h window, keep-alive lifecycle (v1.3.8)', async () => {
@@ -1107,7 +1108,7 @@ test('background alarm mode: opt-in, 2h window, keep-alive lifecycle (v1.3.8)', 
   assert.ok(app.includes('keepAliveSuppressed = true;'));
   assert.ok(app.includes('backgroundKeepAlive.suspend();'));
   assert.ok(sw.includes("'./js/background-audio.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v31'));
+  assert.ok(sw.includes('zad-al-yawm-v32'));
   const audioPrecache = sw.slice(sw.indexOf('AUDIO_PRECACHE'));
   assert.ok(audioPrecache.includes("'./assets/keepalive.wav'"));
   const corePrecache = sw.slice(sw.indexOf('CORE_PRECACHE'), sw.indexOf('AUDIO_CACHE'));
@@ -1319,12 +1320,90 @@ test('pre-armed background sound: alarm gain raise and scheduled adhan (v1.4.3)'
   assert.ok(prayerView.includes('ctx.backgroundSoundReadiness()'));
   assert.ok(prayerView.includes('وضع عمل المنبه والأذان في الخلفية'));
   assert.ok(sw.includes("'./js/prearmed-audio.js'"));
-  assert.ok(sw.includes('zad-al-yawm-v31'));
+  assert.ok(sw.includes('zad-al-yawm-v32'));
   assert.ok(sw.includes("new Request(url, { cache: 'reload' })"), 'precache bypasses HTTP cache so updates activate');
   assert.ok(!index.includes('stop-audio-btn'), 'no floating stop button');
 });
 
-test('tasbih offers the two dhikr with their rewards; long label persists (v1.4.7)', async () => {
+test('never sound late: frozen-context adhan/alarm cancelled, on-time kept (v1.4.8)', async () => {
+  assert.equal(ADHAN_LATE_TOLERANCE_MS, 2 * 60000);
+  assert.equal(ALARM_LATE_TOLERANCE_MS, 5 * 60000);
+  assert.equal(isTooLateToSound(1000, 1000 + 119000, ADHAN_LATE_TOLERANCE_MS), false);
+  assert.equal(isTooLateToSound(1000, 1000 + 121000, ADHAN_LATE_TOLERANCE_MS), true);
+
+  class FakeCtx {
+    constructor() {
+      this.state = 'suspended'; this.currentTime = 100;
+      this.sampleRate = 44100; this.destination = {}; this.onstatechange = null;
+    }
+    async resume() { this.state = 'running'; this.onstatechange?.(); }
+    createGain() {
+      return { gain: { value: 1, setValueAtTime(v) { this.value = v; },
+        linearRampToValueAtTime() {}, cancelScheduledValues() {} },
+        connect: (n) => n, disconnect() {} };
+    }
+    createBufferSource() {
+      return { buffer: null, loop: false, onended: null, stopCalls: 0,
+        connect: (n) => n, disconnect() {}, start() {},
+        stop() { this.stopCalls += 1; } };
+    }
+    createBuffer(ch, len) { return { duration: 1, getChannelData: () => new Float32Array(len) }; }
+    async decodeAudioData() { return { duration: 240 }; }
+  }
+  const fetchFn = async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) });
+  let now = 1_700_000_000_000;
+  const audible = [];
+  const pre = new PrearmedAudio({
+    AudioContextCtor: FakeCtx, fetchFn, nowFn: () => now,
+    onAudible: (key) => audible.push(key),
+  });
+  await pre.unlock();
+
+  // Omar's case: adhan armed for Dhuhr, context frozen, app reopened
+  // 82 minutes later. Unlock must cancel it BEFORE resuming.
+  const dhuhr = now + 60000;
+  assert.equal(await pre.arm({ key: 'adhan', file: 'assets/adhan.mp3', at: dhuhr }), true);
+  pre.context.state = 'suspended'; // iOS froze the audio clock
+  now = dhuhr + 82 * 60000;
+  await pre.unlock();
+  assert.equal(pre.isArmed('adhan'), false, 'late adhan cancelled, not sounded');
+  assert.equal(pre.raise('adhan'), false);
+  assert.deepEqual(audible, [], 'never became audible');
+
+  // On-time adhan: becomes audible, onAudible fires (stop sheet),
+  // and is not pruned while it is legitimately still playing.
+  const asr = now + 60000;
+  assert.equal(await pre.arm({ key: 'adhan', file: 'assets/adhan.mp3', at: asr }), true);
+  now = asr + 30000;
+  pre.checkAudible();
+  assert.deepEqual(audible, ['adhan']);
+  assert.equal(pre.isAudible('adhan'), true);
+  now = asr + 3 * 60000; // past tolerance but confirmed on time, still playing
+  assert.deepEqual(pre.pruneStale(), [], 'on-time adhan kept');
+  assert.equal(pre.isArmed('adhan'), true);
+  pre.stop('adhan');
+
+  // Ordinary alarm tone: same guard with the 5-minute cap.
+  const alarmAt = now + 60000;
+  assert.equal(await pre.arm({
+    key: 'alarm', file: TONE_FILES.beep, at: alarmAt, loop: true,
+  }), true);
+  now = alarmAt + 10 * 60000;
+  assert.deepEqual(pre.pruneStale(), ['alarm'], 'late alarm tone cancelled');
+  assert.equal(pre.raise('alarm'), false);
+
+  // Wiring: prune before resume, stop sheet, media session, no late fire.
+  const app = await readFile(new URL('../js/app.js', import.meta.url), 'utf8');
+  assert.ok(app.includes('prearmedAudio.pruneStale()'));
+  assert.ok(app.includes('showAdhanStopSheet'));
+  assert.ok(app.includes('إيقاف الصوت وإغلاق'));
+  assert.ok(app.includes("setActionHandler('pause'"));
+  assert.ok(app.includes("setActionHandler('stop'"));
+  assert.ok(app.includes('const windowMs = ADHAN_LATE_TOLERANCE_MS'));
+  assert.ok(!app.includes('stop-audio-btn'), 'no floating stop button');
+});
+
+test('tasbih offers the two dhikr with their rewards; long label persists (v1.4.8)', async () => {
   const view = await readFile(new URL('../js/views/adhkar.js', import.meta.url), 'utf8');
   const longLabel = 'لا إله إلا الله وحده لا شريك له، له الملك وله الحمد، وهو على كل شيء قدير';
   assert.ok(view.includes("'سبحان الله وبحمده'"));

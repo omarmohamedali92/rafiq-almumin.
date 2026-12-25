@@ -7,6 +7,7 @@ import { stopCounterSound } from './counter-sound.js';
 import { BackgroundKeepAlive, shouldRunBackgroundKeepAlive } from './background-audio.js';
 import {
   PrearmedAudio, ALARM_ARM_WINDOW_MS, PRAYER_ARM_WINDOW_MS, shouldArmAt,
+  ADHAN_LATE_TOLERANCE_MS, isTooLateToSound,
 } from './prearmed-audio.js';
 import { el, toast, openSheet } from './ui.js';
 import { renderToday } from './views/today.js';
@@ -50,6 +51,7 @@ let currentRoute = '';
 const adhanAudio = new Audio('assets/adhan.mp3');
 adhanAudio.preload = 'auto';
 let adhanPrimed = false;
+let intentionalAdhanPause = false;
 let swRegistration = null;
 let alarmSoundCapTimer = null;
 
@@ -75,14 +77,71 @@ const backgroundKeepAlive = new BackgroundKeepAlive({
 // silently and the adhan is scheduled before the event, so at fire
 // time only the gain is raised — no new play()/start() in the
 // background, which iOS was rejecting.
+let armedPrayerAlert = null; // prayer the adhan slot is armed for
+let adhanSheetClose = null;
+let adhanSheetKey = null;
 const prearmedAudio = new PrearmedAudio({
   onEnded: (key) => {
     if (key === 'adhan') {
+      armedPrayerAlert = null;
+      closeAdhanSheet();
       unregisterAudioSource('adhan');
       syncBackgroundKeepAlive();
     }
   },
+  // The scheduled adhan/alarm can become audible without any JS
+  // fire-time handler (that is the point of pre-arming), so the
+  // stop control is shown from here too — never sound with no way
+  // to stop it, and no floating stop button.
+  onAudible: (key) => {
+    if (key === 'adhan') {
+      registerAudioSource('adhan', 'الأذان', () => {
+        prearmedAudio.stop('adhan');
+        unregisterAudioSource('adhan');
+      });
+      if (armedPrayerAlert) {
+        showAdhanStopSheet(armedPrayerAlert,
+          store.state.settings.alerts.minutesBefore);
+      }
+    } else if (key === 'alarm' && !ringingAlarmId) {
+      checkOrdinaryAlarms(); // shows the ringing sheet with stop/snooze
+    }
+  },
 });
+
+function closeAdhanSheet() {
+  const close = adhanSheetClose;
+  adhanSheetClose = null;
+  adhanSheetKey = null;
+  close?.();
+}
+
+// In-context stop control whenever the adhan is audible.
+function showAdhanStopSheet(prayer, minutesBefore, isTest = false) {
+  const key = isTest ? 'test' : `${prayer.id || prayer.name}:${prayer.at?.getTime?.()}`;
+  if (adhanSheetKey === key && adhanSheetClose) return;
+  closeAdhanSheet();
+  const settings = store.state.settings;
+  const title = isTest
+    ? '🔔 تجربة تنبيه الصلاة'
+    : minutesBefore > 0
+      ? `تبقّى ${Math.max(1, Math.ceil((prayer.at - Date.now()) / 60000))} دقائق على ${prayer.name}`
+      : `حان وقت ${prayer.name}`;
+  const body = `${prayer.name} — ${formatTimeInTz(settings.city.tz, prayer.at)} في ${settings.city.name}`;
+  const { close } = openSheet(title, [
+    el('p', { class: 'center', text: body }),
+    el('div', { class: 'btn-row mt' }, [
+      el('button', {
+        class: 'btn', type: 'button', text: 'إيقاف الصوت وإغلاق',
+        onclick: () => { stopAllAudio(); closeAdhanSheet(); },
+      }),
+    ]),
+  ], { onClose: () => {
+    if (adhanSheetKey === key) { adhanSheetClose = null; adhanSheetKey = null; }
+  } });
+  adhanSheetClose = close;
+  adhanSheetKey = key;
+}
 
 function nextPrayerAlert() {
   const settings = store.state.settings;
@@ -108,11 +167,18 @@ function nextPrayerAlert() {
 }
 
 async function syncPrearmedAudio({ fromGesture = false } = {}) {
+  // Cancel any slot whose time passed while iOS froze the audio
+  // clock, BEFORE anything resumes the context and makes it audible.
+  prearmedAudio.pruneStale();
   if (fromGesture) await prearmedAudio.unlock();
+  prearmedAudio.checkAudible();
   const settings = store.state.settings;
   if (!settings.alarmBackgroundMode || keepAliveSuppressed) {
     if (!prearmedAudio.isAudible('alarm')) prearmedAudio.stop('alarm');
-    if (!prearmedAudio.isAudible('adhan')) prearmedAudio.stop('adhan');
+    if (!prearmedAudio.isAudible('adhan')) {
+      prearmedAudio.stop('adhan');
+      armedPrayerAlert = null;
+    }
     return;
   }
   const now = Date.now();
@@ -134,12 +200,14 @@ async function syncPrearmedAudio({ fromGesture = false } = {}) {
   if (!prearmedAudio.isAudible('adhan')) {
     const prayer = nextPrayerAlert();
     if (prayer && shouldArmAt(prayer.trigger, now, PRAYER_ARM_WINDOW_MS)) {
+      armedPrayerAlert = prayer;
       prearmedAudio.arm({
         key: 'adhan', file: 'assets/adhan.mp3',
         at: prayer.trigger, loop: false, volume,
       });
     } else {
       prearmedAudio.stop('adhan');
+      armedPrayerAlert = null;
     }
   }
 }
@@ -201,8 +269,34 @@ function syncBackgroundKeepAlive({ fromGesture = false } = {}) {
   return resumed;
 }
 
+function setupMediaSession(label, stop) {
+  try {
+    if (!('mediaSession' in navigator)) return;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: label, artist: 'رفيق المؤمن',
+    });
+    navigator.mediaSession.playbackState = 'playing';
+    const onStop = () => { stop(); clearMediaSession(); };
+    navigator.mediaSession.setActionHandler('pause', onStop);
+    navigator.mediaSession.setActionHandler('stop', onStop);
+    // Never auto-resume an adhan/alarm the user stopped.
+    navigator.mediaSession.setActionHandler('play', () => {});
+  } catch { /* unsupported browser */ }
+}
+function clearMediaSession() {
+  try {
+    if (!('mediaSession' in navigator)) return;
+    navigator.mediaSession.playbackState = 'none';
+    navigator.mediaSession.metadata = null;
+    for (const action of ['pause', 'stop', 'play']) {
+      navigator.mediaSession.setActionHandler(action, null);
+    }
+  } catch { /* unsupported browser */ }
+}
+
 function registerAudioSource(id, label, stop) {
   activeAudioSources.set(id, { label, stop });
+  if (id === 'adhan' || id === 'tone') setupMediaSession(label, stop);
   // Alarm tone/adhan registration must not suspend the keep-alive
   // before the tone is confirmed playing (see above).
   if (!((ringingAlarmId && (id === 'tone' || id === 'adhan')) ||
@@ -212,8 +306,11 @@ function registerAudioSource(id, label, stop) {
   return () => unregisterAudioSource(id);
 }
 function unregisterAudioSource(id) {
-  if (activeAudioSources.delete(id) && !activeAudioSources.size) {
-    syncBackgroundKeepAlive();
+  if (activeAudioSources.delete(id)) {
+    if (!activeAudioSources.has('adhan') && !activeAudioSources.has('tone')) {
+      clearMediaSession();
+    }
+    if (!activeAudioSources.size) syncBackgroundKeepAlive();
   }
 }
 
@@ -262,6 +359,7 @@ async function primeAdhanAudio() {
     adhanAudio.muted = true;
     adhanAudio.volume = 0;
     await adhanAudio.play();
+    intentionalAdhanPause = true;
     adhanAudio.pause();
     adhanAudio.currentTime = 0;
     adhanPrimed = true;
@@ -308,7 +406,23 @@ for (const eventName of ['play', 'playing']) {
   adhanAudio.addEventListener(eventName, () =>
     registerAudioSource('adhan', 'الأذان', () => ctx.stopAdhan()));
 }
-for (const eventName of ['pause', 'ended', 'error']) {
+adhanAudio.addEventListener('pause', () => {
+  if (intentionalAdhanPause) {
+    intentionalAdhanPause = false;
+    unregisterAudioSource('adhan');
+    return;
+  }
+  if (adhanAudio.ended || adhanAudio.muted) {
+    unregisterAudioSource('adhan');
+    return;
+  }
+  // Paused/interrupted from outside the app (system controls,
+  // another app, a call): treat as the user stopping the adhan.
+  // Do not resume or restart it.
+  ctx.stopAdhan();
+  closeAdhanSheet();
+});
+for (const eventName of ['ended', 'error']) {
   adhanAudio.addEventListener(eventName, () => unregisterAudioSource('adhan'));
 }
 
@@ -316,6 +430,7 @@ function stopAllAlarmSound() {
   prearmedAudio.stop('alarm');
   backgroundKeepAlive.stopTone();
   tonePlayer.stop();
+  intentionalAdhanPause = true;
   adhanAudio.pause();
   adhanAudio.currentTime = 0;
   adhanAudio.loop = false;
@@ -340,10 +455,9 @@ const ctx = {
   backgroundSoundReadiness,
   syncPrearmedAudio,
   playAdhan(manual = false, fallback = false) {
-    if (prearmedAudio.isAudible('adhan')) {
-      prearmedAudio.stop('adhan');
-      unregisterAudioSource('adhan');
-    }
+    prearmedAudio.stop('adhan');
+    armedPrayerAlert = null;
+    unregisterAudioSource('adhan');
     adhanAudio.muted = false;
     adhanAudio.volume = Math.min(1, store.state.settings.alarmVolume || 1);
     adhanAudio.currentTime = 0;
@@ -364,13 +478,14 @@ const ctx = {
   primeAlarmAudio,
   syncBackgroundKeepAlive,
   stopAdhan() {
-    if (prearmedAudio.isAudible('adhan')) {
-      prearmedAudio.stop('adhan');
-      unregisterAudioSource('adhan');
-    }
+    prearmedAudio.stop('adhan');
+    armedPrayerAlert = null;
+    unregisterAudioSource('adhan');
+    intentionalAdhanPause = true;
     adhanAudio.pause();
     adhanAudio.currentTime = 0;
     adhanAudio.loop = false;
+    closeAdhanSheet();
   },
   previewTone(toneId) {
     stopAllAlarmSound();
@@ -515,6 +630,7 @@ function scheduleMidnight() {
 // restore, window focus) checks due alarms at once instead of waiting
 // for the 15s interval. Dedupe keys keep this from ever re-ringing.
 function catchUpAlarmChecks() {
+  prearmedAudio.pruneStale(); // no late adhan/alarm on return
   if (ringingAlarmId) {
     // Already ringing (fired in the background): keep its sheet visible
     // and retry the sound if it never actually started. A prayer sheet
@@ -598,16 +714,16 @@ function firePrayerAlert(prayer, minutesBefore, isTest = false) {
   const body = `${prayer.name} — ${formatTimeInTz(settings.city.tz, prayer.at)} في ${settings.city.name}`;
   showSystemNotification(title, body, `prayer-${prayer.id || 'test'}`, alerts.vibrate);
   vibrateDevice(alerts.vibrate);
-  const { close } = openSheet(title, [
-    el('p', { class: 'center', text: body }),
-    el('div', { class: 'btn-row mt' }, [
-      el('button', {
-        class: 'btn', type: 'button', text: 'إيقاف الصوت وإغلاق',
-        onclick: () => { stopAllAudio(); close(); },
-      }),
-    ]),
-  ]);
-  if (alerts.sound && !isTest &&
+  showAdhanStopSheet(prayer, minutesBefore, isTest);
+  const trigger = prayer.at.getTime() - minutesBefore * 60000;
+  const tooLate = !isTest &&
+    isTooLateToSound(trigger, Date.now(), ADHAN_LATE_TOLERANCE_MS);
+  if (tooLate) {
+    // Noticed long after its time (app was frozen/closed): the
+    // adhan must not sound now at an arbitrary time.
+    prearmedAudio.stop('adhan');
+    armedPrayerAlert = null;
+  } else if (alerts.sound && !isTest &&
       prearmedAudio.raise('adhan', store.state.settings.alarmVolume)) {
     // Already scheduled/started silently in advance; raising the gain
     // is the whole fire-time action, so it sounds in the background.
@@ -636,7 +752,7 @@ function checkPrayerAlert() {
       const at = times[id];
       const trigger = at.getTime() - alerts.minutesBefore * 60000;
       const key = `${dateKey}:${id}:${alerts.minutesBefore}:${settings.city.lat},${settings.city.lon}:${settings.method}`;
-      const windowMs = Math.max(5 * 60 * 1000, alerts.minutesBefore * 60000);
+      const windowMs = ADHAN_LATE_TOLERANCE_MS; // never fire/sound late
       if (now.getTime() >= trigger && now.getTime() - trigger < windowMs &&
           !alerted.has(key)) {
         rememberAlerted(key);
