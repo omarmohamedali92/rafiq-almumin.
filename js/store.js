@@ -443,7 +443,7 @@ export function sanitize(state) {
   s.tasbih.total = Math.max(0, Math.round(clampNumber(s.tasbih.total, 0, 1e12, 0)));
   s.tasbih.target = Math.round(clampNumber(s.tasbih.target, 1, 100000, 33));
   s.tasbih.label = typeof s.tasbih.label === 'string' && s.tasbih.label.trim()
-    ? s.tasbih.label.slice(0, 60) : d.tasbih.label;
+    ? s.tasbih.label.slice(0, 120) : d.tasbih.label;
   // Normalize counter buckets: an array bucket/items would silently lose
   // named counts on JSON.stringify after an import.
   for (const [catId, bucket] of Object.entries(s.adhkar.counts)) {

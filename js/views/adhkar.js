@@ -256,7 +256,21 @@ export function renderFavorites(ctx, root) {
 // ---- Tasbih ----
 export function renderTasbih(ctx, root) {
   const { store } = ctx;
-  const labels = ['سبحان الله', 'الحمد لله', 'الله أكبر', 'لا إله إلا الله', 'أستغفر الله'];
+  const labels = [
+    'سبحان الله', 'الحمد لله', 'الله أكبر', 'لا إله إلا الله', 'أستغفر الله',
+    'سبحان الله وبحمده',
+    'لا إله إلا الله وحده لا شريك له، له الملك وله الحمد، وهو على كل شيء قدير',
+  ];
+  const rewards = {
+    'سبحان الله وبحمده': 'أجرها: من قالها مائة مرة في يوم حُطّت خطاياه وإن كانت مثل زبد البحر (رواه البخاري ومسلم). وبلفظ «سبحان الله العظيم وبحمده» تُغرس له نخلة في الجنة (رواه الترمذي).',
+    'لا إله إلا الله وحده لا شريك له، له الملك وله الحمد، وهو على كل شيء قدير': 'أجرها: من قالها مائة مرة في يوم كانت له عدل عشر رقاب، وكُتبت له مائة حسنة، ومُحيت عنه مائة سيئة، وكانت له حرزًا من الشيطان يومه ذلك حتى يمسي، ولم يأتِ أحد بأفضل مما جاء به إلا رجل عمل أكثر منه (رواه البخاري ومسلم).',
+  };
+  const rewardEl = el('p', { class: 'center muted', style: 'line-height:1.9' });
+  function drawReward() {
+    const reward = rewards[labelSelect.value] || '';
+    rewardEl.textContent = reward;
+    rewardEl.style.display = reward ? '' : 'none';
+  }
   const countEl = el('span', { class: 'c-num' });
   const ofEl = el('span', { class: 'c-of' });
   const totalEl = el('p', { class: 'center muted' });
@@ -292,6 +306,7 @@ export function renderTasbih(ctx, root) {
   labelSelect.value = labels.includes(store.state.tasbih.label) ? store.state.tasbih.label : labels[0];
   labelSelect.addEventListener('change', () => {
     store.update((s) => { s.tasbih.label = labelSelect.value; });
+    drawReward();
   });
 
   const targetInput = el('input', {
@@ -310,6 +325,7 @@ export function renderTasbih(ctx, root) {
     el('p', { class: 'view-sub', text: 'تُحفظ الجلسة تلقائيًا على جهازك' }),
     el('section', { class: 'card dhikr-card' }, [
       field('الذكر', labelSelect),
+      rewardEl,
       counterBtn,
       totalEl,
       el('div', { class: 'dhikr-actions' }, [
@@ -341,5 +357,6 @@ export function renderTasbih(ctx, root) {
     ]),
     el('section', { class: 'card' }, [field('الهدف', targetInput, 'أمثلة شائعة: 33 أو 100 أو 1000')]),
   );
+  drawReward();
   draw();
 }
